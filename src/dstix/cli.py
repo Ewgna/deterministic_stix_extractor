@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import __version__, extract
 from .diff import diff_bundles, load_bundle
-from .emit import VALIDATOR_DISABLED, dumps
+from .emit import ID_SCOPES, VALIDATOR_DISABLED, dumps
 from .fetch import FetchError, alert_code_from_url, discover_sidecars, fetch_bytes, load_html
 from .ids import DEFAULT_NAMESPACE, namespace_from
 from .parse import ParseError
@@ -32,7 +32,7 @@ def cmd_extract(args: argparse.Namespace) -> int:
         return EXIT_FETCH
     namespace = namespace_from(args.namespace) if args.namespace else DEFAULT_NAMESPACE
     try:
-        bundle, result = extract(html, url, namespace, tlp_clear=(args.tlp == "clear"))
+        bundle, result = extract(html, url, namespace, tlp_clear=(args.tlp == "clear"), id_scope=args.id_scope)
     except ParseError as exc:
         _err(str(exc))
         return EXIT_EMPTY
@@ -113,6 +113,13 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--out", help="write bundle here instead of stdout")
     e.add_argument("--namespace", help="UUID or URN for SDO id derivation (default: project namespace)")
     e.add_argument("--tlp", choices=["clear"], help="attach the TLP 2.0 marking")
+    e.add_argument(
+        "--id-scope",
+        choices=ID_SCOPES,
+        default="advisory",
+        help="advisory (default): one indicator per value per advisory, self-contained provenance; "
+             "global: one indicator per value anywhere, provenance via report.object_refs (TIP-style, what CISA's sidecars do)",
+    )
     e.set_defaults(func=cmd_extract)
 
     d = sub.add_parser("diff", help="compare indicator pairs against a CISA sidecar")

@@ -128,6 +128,22 @@ def test_indicator_ids_are_per_advisory(synthetic_html, synthetic_url):
     assert a["pattern"] == b["pattern"]
     assert a["id"] != b["id"], "same pattern in two advisories must not collide"
     assert indicator(c, r.meta)["id"] == a["id"], "but the same advisory is stable"
+    # Global scope: the advisory drops out of the key.
+    g1 = indicator(c, r.meta, id_scope="global")
+    g2 = indicator(c, replace(r.meta, alert_code="AA99-002A"), id_scope="global")
+    assert g1["id"] == g2["id"] != a["id"]
+    with pytest.raises(ValueError):
+        indicator(c, r.meta, id_scope="per-user")
+
+
+def test_global_scope_bundle_is_valid_and_report_carries_membership(synthetic_html, synthetic_url):
+    stix2validator = pytest.importorskip("stix2validator")
+    _, r = extract(synthetic_html, synthetic_url)
+    g = build_bundle(r, id_scope="global")
+    report = next(o for o in g["objects"] if o["type"] == "report")
+    assert set(report["object_refs"]) == {o["id"] for o in g["objects"] if o["type"] != "report"}
+    res = stix2validator.validate_string(dumps(g), stix2validator.ValidationOptions(strict=True, disabled=VALIDATOR_DISABLED))
+    assert res.is_valid, [str(e) for e in res.errors] + [str(w) for w in res.warnings]
 
 
 def test_namespace_override_and_tlp(synthetic_html, synthetic_url):

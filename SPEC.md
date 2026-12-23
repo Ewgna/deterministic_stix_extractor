@@ -152,13 +152,11 @@ that is a validator bug to report upstream, not a reason to hand-roll harder.
    Changing the namespace changes every SDO ID; it is a one-way door per deployment.
 2. **SDO/SRO IDs** are `uuid5(NAMESPACE, "<type>|<canonical-key>")` where the
    canonical key is:
-   - `indicator`: `<alert code>|<normalized STIX pattern>` (see §5). The alert
-     code is part of the key so that the same value in two advisories produces
-     two indicators with separate provenance; a pattern-only key would make a
-     consumer overwrite the earlier advisory's indicator with the later one.
-     Scripts deduplicate across advisories by grouping on `pattern`.
+   - `indicator`: `<alert code>|<normalized STIX pattern>` (see §5) under the
+     default `--id-scope advisory`; `<normalized STIX pattern>` alone under
+     `--id-scope global`. See §4.2 for the trade-off.
    - `report`: the alert code (`AA25-141B`)
-   - `vulnerability`: `<alert code>|<CVE ID uppercase>` (same reasoning as indicators)
+   - `vulnerability`: `<alert code>|<CVE ID uppercase>` (advisory scope) or `<CVE ID uppercase>` (global scope)
    - `attack-pattern`: the ATT&CK external ID (`T1566.001`, `TA0010`); shared across
      advisories on purpose, since the object describes the technique, not the sighting
    - `relationship`: `<relationship_type>|<source_id>|<target_id>`
@@ -175,6 +173,24 @@ that is a validator bug to report upstream, not a reason to hand-roll harder.
    Serialization is `json.dumps(bundle, sort_keys=True, indent=2, ensure_ascii=False) + "\n"`.
 6. **No wall-clock, no randomness, no environment** anywhere in the emit path.
    A test asserts two runs over the same fixture are byte-identical.
+
+### 4.2 ID scope
+
+Two valid models, selected with `--id-scope`:
+
+| scope | key | one value in two advisories | provenance lives in | built for |
+|---|---|---|---|---|
+| `advisory` (default) | `alert_code\|pattern` | two indicators | the indicator's own `external_references` | scripts: every object is self-contained, group on `pattern` to dedupe |
+| `global` | `pattern` | one indicator | `report.object_refs` of each advisory's report | TIPs (OpenCTI, MISP): idiomatic STIX, indicators are global facts, reports are containers |
+
+CISA's own sidecars use the global model: indicator `created` dates predate the
+advisory by months and the IDs are reused across publications, because CISA has
+a persistent platform that remembers first-seen. Without state, global scope
+means a later advisory's `created`/`modified`/`external_references` overwrite
+the earlier one's on ingest; that is the cost, and the report objects are the
+compensating record. Advisory scope avoids it at the price of being non-idiomatic.
+
+The diff (§6) compares patterns, not IDs, so scope does not affect recall.
 
 ## 5. Normalization and emission rules
 
@@ -337,8 +353,8 @@ page, discovers sidecars, and writes the directory. Run it from a normal network
 ## 8. CLI
 
 ```
-dstix extract  <url-or-html-path> [--sidecar-json PATH] [--out bundle.json]
-               [--namespace URN] [--tlp clear] [--kev] [--extensions]
+dstix extract  <url-or-html-path> [--out bundle.json] [--namespace URN]
+               [--id-scope advisory|global] [--tlp clear] [--kev] [--extensions]
 dstix diff     <ours.json> <ground-truth.json> [--json]
 dstix validate <bundle.json>            # wraps stix2_validator --strict --disable 103,302
 dstix fetch-fixture <url> [--out DIR]   # same as scripts/fetch_fixture.py

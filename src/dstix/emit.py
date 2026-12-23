@@ -25,6 +25,17 @@ SPEC_VERSION = "2.1"
 VALIDATOR_DISABLED_CHECKS = ("103", "302")
 VALIDATOR_DISABLED = ",".join(VALIDATOR_DISABLED_CHECKS)
 
+#: How indicator/vulnerability IDs are scoped (SPEC §4.2).
+#:   "advisory": uuid5 over "<alert code>|<key>". Same value in two advisories
+#:               gives two objects, each self-contained with its own provenance.
+#:               Default; built for script consumers.
+#:   "global":   uuid5 over "<key>". Same value anywhere gives one object; the
+#:               per-advisory ``report.object_refs`` carries membership. This is
+#:               the idiomatic STIX model and what CISA's own sidecars do, and it
+#:               is what a TIP (OpenCTI, MISP) expects. Later advisories overwrite
+#:               ``created``/``modified``/``external_references`` on ingest.
+ID_SCOPES = ("advisory", "global")
+
 #: TLP:CLEAR per the OASIS CTI TC "TLP 2.0" extension (cti-stix-common-objects,
 #: extension-definition-specifications/tlp-2.0/examples/tlp-clear.json). Fixed ID;
 #: emitted verbatim. STIX 2.1 §7.2.1.4 itself only predefines TLP 1.0 (WHITE..RED).
@@ -82,22 +93,25 @@ def _description(meta: AdvisoryMeta, c: Candidate) -> str:
     return " ".join(parts)
 
 
-def indicator(c: Candidate, meta: AdvisoryMeta, namespace: uuid.UUID = DEFAULT_NAMESPACE) -> dict[str, Any]:
-    """One indicator per observable, keyed on ``<alert code>|<pattern>``.
+def _scoped_key(key: str, meta: AdvisoryMeta, id_scope: str) -> str:
+    if id_scope not in ID_SCOPES:
+        raise ValueError(f"id_scope must be one of {ID_SCOPES}, got {id_scope!r}")
+    return key if id_scope == "global" else f"{meta.alert_code}|{key}"
 
-    Keying on the advisory as well as the pattern means the same domain in two
-    advisories yields two indicators, each with its own source reference. STIX
-    consumers treat equal IDs as versions of one object and keep the newer, so
-    a pattern-only key would silently drop the earlier advisory's provenance.
-    Scripts that want cross-advisory dedupe group on ``pattern``; the join key
-    is still there. (SPEC §4.2)
-    """
+
+def indicator(
+    c: Candidate,
+    meta: AdvisoryMeta,
+    namespace: uuid.UUID = DEFAULT_NAMESPACE,
+    id_scope: str = "advisory",
+) -> dict[str, Any]:
+    """One indicator per observable. See :data:`ID_SCOPES` for how the ID is keyed."""
     pattern = pattern_for(c)
     label = f"{c.algorithm}" if c.kind == "hash" else c.kind
     return {
         "type": "indicator",
         "spec_version": SPEC_VERSION,
-        "id": sdo_id("indicator", f"{meta.alert_code}|{pattern}", namespace),
+        "id": sdo_id("indicator", _scoped_key(pattern, meta, id_scope), namespace),
         "created": meta.created_ts,
         "modified": meta.modified_ts,
         "name": f"{label}: {c.value}",
@@ -111,12 +125,17 @@ def indicator(c: Candidate, meta: AdvisoryMeta, namespace: uuid.UUID = DEFAULT_N
     }
 
 
-def vulnerability(cve: str, meta: AdvisoryMeta, namespace: uuid.UUID = DEFAULT_NAMESPACE) -> dict[str, Any]:
+def vulnerability(
+    cve: str,
+    meta: AdvisoryMeta,
+    namespace: uuid.UUID = DEFAULT_NAMESPACE,
+    id_scope: str = "advisory",
+) -> dict[str, Any]:
     cve = cve.upper()
     return {
         "type": "vulnerability",
         "spec_version": SPEC_VERSION,
-        "id": sdo_id("vulnerability", f"{meta.alert_code}|{cve}", namespace),
+        "id": sdo_id("vulnerability", _scoped_key(cve, meta, id_scope), namespace),
         "created": meta.created_ts,
         "modified": meta.modified_ts,
         "name": cve,
