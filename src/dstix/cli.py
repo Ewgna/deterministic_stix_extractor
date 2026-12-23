@@ -15,6 +15,7 @@ from .diff import diff_bundles, load_bundle
 from .emit import ID_SCOPES, VALIDATOR_DISABLED, dumps
 from .fetch import FetchError, alert_code_from_url, discover_sidecars, fetch_bytes, load_html
 from .ids import DEFAULT_NAMESPACE, namespace_from
+from .kev import KEV_URL, load_kev
 from .parse import ParseError
 
 EXIT_OK, EXIT_USAGE, EXIT_VALIDATION, EXIT_FETCH, EXIT_EMPTY = 0, 1, 2, 3, 4
@@ -31,8 +32,15 @@ def cmd_extract(args: argparse.Namespace) -> int:
         _err(str(exc))
         return EXIT_FETCH
     namespace = namespace_from(args.namespace) if args.namespace else DEFAULT_NAMESPACE
+    kev = None
+    if args.kev is not None:
+        try:
+            kev = load_kev(args.kev or KEV_URL)
+        except (FetchError, OSError, ValueError) as exc:
+            _err(f"could not load KEV catalog: {exc}")
+            return EXIT_FETCH
     try:
-        bundle, result = extract(html, url, namespace, tlp_clear=(args.tlp == "clear"), id_scope=args.id_scope)
+        bundle, result = extract(html, url, namespace, tlp_clear=(args.tlp == "clear"), id_scope=args.id_scope, kev=kev)
     except ParseError as exc:
         _err(str(exc))
         return EXIT_EMPTY
@@ -163,6 +171,10 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--out", help="write bundle here instead of stdout")
     e.add_argument("--namespace", help="UUID or URN for SDO id derivation (default: project namespace)")
     e.add_argument("--tlp", choices=["clear"], help="attach the TLP 2.0 marking")
+    e.add_argument(
+        "--kev", nargs="?", const="", metavar="PATH_OR_URL",
+        help="annotate vulnerabilities from the CISA KEV catalog (default: fetch the live feed; or give a saved JSON path)",
+    )
     e.add_argument(
         "--id-scope",
         choices=ID_SCOPES,

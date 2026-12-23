@@ -42,6 +42,19 @@ class Candidate:
         return self.kind not in ("text", "cve")
 
 
+@dataclass(frozen=True)
+class FileGroup:
+    """Several hashes (and optionally a name) that the publication presents as
+    one file: a table row with a filename and hash cells, or a vertical
+    property table captioned with the filename. Emitted as one compound
+    indicator, the way CISA's sidecars do."""
+
+    hashes: tuple[tuple[str, str], ...]   # ((algorithm, hex), ...) in canonical order
+    provenance: Provenance
+    name: Optional[str] = None
+    note: Optional[str] = None
+
+
 @dataclass
 class AdvisoryMeta:
     """Publication-level fields that every emitted object depends on."""

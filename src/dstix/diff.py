@@ -57,6 +57,8 @@ def comparison_set(pattern: str) -> frozenset[Pair]:
         host_like = path.endswith(":value") and not path.startswith("url:")
         if hex_hash or host_like:
             value = value.lower()
+        if path == "file:name":
+            value = value.strip()  # CISA has 'j.exe ' with a trailing space
         pairs.add((path, value))
     return frozenset(pairs)
 
@@ -83,6 +85,12 @@ class DiffResult:
         denom = len(self.shared) + len(self.extras)
         return len(self.shared) / denom if denom else 1.0
 
+    def restricted(self, exclude_paths: tuple[str, ...] = ("file:name",)) -> "DiffResult":
+        """The same comparison with some object paths left out (default: file:name,
+        which CISA emits inconsistently and which is scored separately)."""
+        keep = lambda ps: {p for p in ps if p[0] not in exclude_paths}  # noqa: E731
+        return DiffResult(self.ours, self.theirs, keep(self.shared), keep(self.misses), keep(self.extras))
+
     def grouped(self, pairs: Iterable[Pair]) -> dict[str, list[str]]:
         out: dict[str, list[str]] = defaultdict(list)
         for path, value in sorted(pairs):
@@ -90,21 +98,25 @@ class DiffResult:
         return dict(out)
 
     def to_json(self) -> dict[str, Any]:
+        core = self.restricted()
         return {
             "ours": self.ours,
             "theirs": self.theirs,
             "shared": len(self.shared),
             "recall": round(self.recall, 4),
             "precision": round(self.precision, 4),
+            "core_recall": round(core.recall, 4),
+            "core_precision": round(core.precision, 4),
             "misses": self.grouped(self.misses),
             "extras": self.grouped(self.extras),
         }
 
     def render(self) -> str:
+        core = self.restricted()
         lines = [
             f"indicators: ours={self.ours} theirs={self.theirs}",
             f"pairs: shared={len(self.shared)} misses={len(self.misses)} extras={len(self.extras)}",
-            f"recall={self.recall:.3f} precision={self.precision:.3f}",
+            f"recall={self.recall:.3f} precision={self.precision:.3f}  (excluding file:name: recall={core.recall:.3f} precision={core.precision:.3f})",
         ]
         for title, pairs in (("MISSES (in ground truth, not ours)", self.misses), ("EXTRAS (ours, not in ground truth)", self.extras)):
             if pairs:

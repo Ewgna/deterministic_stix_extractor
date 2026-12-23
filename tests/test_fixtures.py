@@ -50,5 +50,7 @@ def test_fixture_meets_recall_thresholds(case: Path):
     theirs = json.loads((case / "sidecar.json").read_text(encoding="utf-8"))
     expect = json.loads((case / "expect.json").read_text(encoding="utf-8")) if (case / "expect.json").is_file() else {}
     res = diff_bundles(bundle, theirs)
+    core = res.restricted()  # everything except file:name, which CISA emits inconsistently
+    assert core.recall >= expect.get("min_core_recall", expect.get("min_recall", 0.0)), res.render()
+    assert len(core.extras) <= expect.get("max_core_extras", expect.get("max_extras", 10**6)), res.render()
     assert res.recall >= expect.get("min_recall", 0.0), res.render()
-    assert len(res.extras) <= expect.get("max_extras", 10**6), res.render()

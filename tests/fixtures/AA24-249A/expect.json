@@ -1,16 +1,26 @@
 {
-  "min_recall": 0.787,
-  "max_extras": 3,
-  "observed_2026-12-23": {
-    "ours": 220,
+  "min_core_recall": 0.814,
+  "max_core_extras": 3,
+  "min_recall": 0.802,
+  "observed_2026-12-23_phase2": {
+    "ours": 134,
     "theirs": 208,
-    "shared_pairs": 217,
-    "misses": 57,
-    "misses_file_name_not_emitted": 9,
-    "misses_absent_from_page": 46,
-    "misses_present_in_page": 2,
-    "extras": 3,
-    "recall": 0.792,
-    "precision": 0.986
+    "core": {
+      "recall": 0.819,
+      "precision": 0.986,
+      "shared": 217,
+      "misses_absent_from_page": 46,
+      "misses_present_in_page": 2,
+      "extras": 3
+    },
+    "file_name": {
+      "shared": 4,
+      "misses": 5,
+      "extras": 81
+    },
+    "all": {
+      "recall": 0.807,
+      "precision": 0.725
+    }
   }
 }

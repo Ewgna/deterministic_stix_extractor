@@ -23,8 +23,10 @@ Rules of thumb baked in:
   algorithm and a disagreement is recorded on the candidate (``label_conflict``).
 * A "Domain" column holding ``https://3proxy[.]ru`` yields the domain, not a
   URL; a "URL" column keeps the URL. Header hints coerce, they do not invent.
-* File names are never emitted (``file:name`` is Phase 2); columns headed
-  "File"/"Filename" are skipped.
+* A row with a filename column and hash cells, or a vertical property table
+  captioned with a filename, is one :class:`FileGroup` and becomes one compound
+  indicator (``[(hashes…) AND file:name = …]``), matching CISA's sidecars.
+  File names without hashes are never emitted.
 * CVE IDs are swept from the whole page; advisories cite them in Summary and
   Technical Details rather than the IOC section.
 * ATT&CK IDs come from tables whose header has an "ID" column.
@@ -39,7 +41,7 @@ from typing import Iterable, Optional
 
 from ..classify import Classification, classify, is_domain, normalize_label
 from ..fetch import alert_code_from_url, discover_sidecars
-from ..model import AdvisoryMeta, Candidate, Provenance
+from ..model import AdvisoryMeta, Candidate, FileGroup, Provenance
 from .blocks import Line, Page, Table, reduce_html
 
 _ALERT_CODE = re.compile(r"\b(AA\d{2}-\d{3}[A-Z])\b")
@@ -55,16 +57,22 @@ _INLINE_HASH = re.compile(
 )
 
 #: Column-header words -> what the column holds. First match in this order wins.
+#: ``filename`` columns are never emitted on their own; they name the file that
+#: the row's hashes belong to (SPEC §5.3).
 _HEADER_HINTS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"description|purpose|use\b|notes?\b|comment|context|detail|observation|command", re.I), "skip"),
-    (re.compile(r"file\s*name|^file$|filename|binary|executable|dll|tool", re.I), "skip"),
+    (re.compile(r"description|purpose|use\b|notes?\b|comment|context|detail|observation|command|category", re.I), "skip"),
     (re.compile(r"md5|sha-?1\b|sha-?256|sha-?512|sha3|ssdeep|tlsh|\bhash", re.I), "hash"),
     (re.compile(r"\bip\b|ip\s*address|ipv[46]", re.I), "ip"),
     (re.compile(r"domain|host\s*name|hostname|fqdn", re.I), "domain"),
     (re.compile(r"\burl\b|uri\b|link", re.I), "url"),
     (re.compile(r"e-?mail", re.I), "email"),
+    (re.compile(r"file\s*name|^file$|^name$|filename|binar|executable|dll|script|tool|webshell", re.I), "filename"),
     (re.compile(r"\bioc|indicator|observable", re.I), "any"),
 )
+
+_HASH_SHAPED = re.compile(r"^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}|[0-9a-fA-F]{128})$")
+_HASH_ORDER = {a: i for i, a in enumerate(("MD5", "SHA-1", "SHA-256", "SHA-512", "SHA3-256", "SHA3-512", "SSDEEP", "TLSH"))}
+_CAPTION_FILENAME = re.compile(r"\b([\w][\w\-]*\.(?:exe|dll|jpg|png|vbs|cmd|bat|ps1|msi|zip|jar|py|pl|sh|docx?|xlsx?|pdf|lnk|hta|iso|rar|7z|txt|js|bin|dat|tmp|scr|sys|php|jsp|aspx?|elf|so))\b", re.I)
 
 #: Keys of a "Advisory at a Glance" table (newer template) that carry dates.
 _GLANCE_RELEASED = ("original publication", "release date", "publication date", "date published", "published")
@@ -79,9 +87,14 @@ class ParseError(ValueError):
 class ParseResult:
     meta: AdvisoryMeta
     candidates: list[Candidate] = field(default_factory=list)
+    files: list[FileGroup] = field(default_factory=list)
     cves: list[str] = field(default_factory=list)
-    attack_ids: list[str] = field(default_factory=list)
+    attack: dict[str, str] = field(default_factory=dict)   # ATT&CK external id -> title (or "")
     warnings: list[str] = field(default_factory=list)
+
+    @property
+    def attack_ids(self) -> list[str]:
+        return list(self.attack)
 
     @property
     def observables(self) -> list[Candidate]:
@@ -202,6 +215,8 @@ def _coerce(c: Classification, hint: Optional[str]) -> Optional[Classification]:
     """
     if hint in (None, "any"):
         return c if c.is_observable else None
+    if hint == "filename":
+        return None
     if hint == "hash":
         return c if c.kind == "hash" else None
     if hint == "ip":
@@ -241,46 +256,123 @@ def _cell_candidates(cell: str, hint: Optional[str], label: Optional[str], prov:
         yield Candidate(c.kind, c.value, prov, c.algorithm, note, c.label_conflict)
 
 
-def _table_candidates(table: Table, in_ioc_section: bool) -> Iterable[Candidate]:
+@dataclass
+class _Row:
+    name: Optional[str]
+    hashes: list[Classification]
+    others: list[Candidate]
+    prov: Provenance
+    note: Optional[str] = None
+
+
+def _hashes_in_cell(cell: str, label: Optional[str]) -> tuple[list[Classification], Optional[str]]:
+    """Every hash in a cell plus any parenthetical annotation.
+
+    Handles bare tokens, ``MD5: …`` labeled runs inside one cell, and a cell
+    under a labeled column; ``(LummaC2.exe from November 2023)`` comes back as the note.
+    """
+    found: list[Classification] = []
+    for m in _INLINE_HASH.finditer(cell):
+        c = classify(m.group(2).rstrip(".,;)"), m.group(1))
+        if c.kind == "hash":
+            found.append(c)
+    if found:
+        return found, None
+    value, note = _split_annotation(cell)
+    for token in _SPLIT.split(value):
+        if token:
+            c = classify(token, label)
+            if c.kind == "hash":
+                found.append(c)
+    return found, note if found else None
+
+
+def _table_rows(table: Table, in_ioc_section: bool) -> Iterable[_Row]:
+    """Interpret a table row by row (SPEC §5.3).
+
+    Horizontal tables: a ``filename`` column names the file, ``hash`` columns
+    (or hash tokens inside any readable cell) belong to it, other typed columns
+    yield ordinary candidates. Vertical key/value tables ("MD5 | <hash>") are
+    one file per table, named by the caption when it contains a filename.
+    """
     header = [h.strip() for h in table.header]
     hints = [_column_hint(h) for h in header]
     type_col = next((i for i, h in enumerate(header) if h.lower() in ("type", "hash type", "algorithm", "hash algorithm")), None)
+    name_col = next((i for i, h in enumerate(hints) if h == "filename"), None)
     typed = any(h not in (None, "skip") for h in hints)
 
-    # Vertical key/value table ("MD5 | <hash>" rows): no header row, or a
-    # two-column header that is itself such a row.
-    kv_table = not header or (
-        len(header) == 2 and (normalize_label(header[0]) is not None or _column_hint(header[0]) not in (None, "skip"))
-    )
-    rows = ([header] + table.rows) if (kv_table and len(header) == 2) else table.rows
+    # Vertical key/value table: no header row at all, or a two-cell "header"
+    # that is itself a ``MD5 | <hash>`` row (older markup with <th> on both).
+    header_is_kv = len(header) == 2 and normalize_label(header[0]) is not None and bool(_HASH_SHAPED.match(header[1]))
+    kv_table = not header or header_is_kv
+    rows = ([header] + table.rows) if header_is_kv else table.rows
+
+    if kv_table:
+        cap = _CAPTION_FILENAME.search(table.caption)
+        agg = _Row(cap.group(1) if cap else None, [], [], Provenance(table.section, table.container))
+        for row in rows:
+            if len(row) < 2:
+                continue
+            key, value = row[0].strip(), row[1].strip()
+            if normalize_label(key):
+                hashes, note = _hashes_in_cell(value, key)
+                agg.hashes.extend(hashes)
+                agg.note = agg.note or note
+                continue
+            key_hint = _column_hint(key)
+            if key_hint not in (None, "skip", "filename") and len(_SPLIT.split(value)) <= 3:
+                agg.others.extend(_cell_candidates(value, key_hint, None, agg.prov))
+            elif key_hint == "filename" and agg.name is None and len(value) <= 80:
+                agg.name = value
+        if agg.hashes or agg.others:
+            yield agg
+        return
 
     for r, row in enumerate(rows, start=1):
         prov = Provenance(table.section, table.container, r)
-        if kv_table and len(row) >= 2:
-            key, value = row[0].strip(), row[1].strip()
-            if normalize_label(key):
-                yield from _cell_candidates(value, "hash", key, prov)
-                continue
-            key_hint = _column_hint(key)
-            if key_hint not in (None, "skip") and len(_SPLIT.split(value)) <= 3:
-                yield from _cell_candidates(value, key_hint, None, prov)
-                continue
-        if not typed and not in_ioc_section:
-            continue
         label = row[type_col] if type_col is not None and type_col < len(row) else None
         hash_label = normalize_label(label) is not None
+        name, name_note = None, None
+        if name_col is not None and name_col < len(row) and not hash_label:
+            raw_name, name_note = _split_annotation(row[name_col])
+            name = raw_name.strip() if raw_name and len(raw_name) <= 80 else None
+        out = _Row(name, [], [], prov, name_note)
         for col, cell in enumerate(row):
-            if col == type_col or not cell:
+            if col == type_col or not cell or (col == name_col and not hash_label):
                 continue
             if hash_label:
-                # The row's Type cell says "MD5": every other cell is a hash
-                # candidate, whatever the column header ("Executables") says.
-                yield from _cell_candidates(cell, "hash", label, prov)
+                hashes, note = _hashes_in_cell(cell, label)
+                out.hashes.extend(hashes)
+                out.note = out.note or note
                 continue
             hint = hints[col] if col < len(hints) else None
-            if hint == "skip" or (hint is None and not in_ioc_section):
+            if hint == "skip" or (hint is None and not (in_ioc_section or name is not None)):
                 continue
-            yield from _cell_candidates(cell, hint, None, prov)
+            if hint == "hash":
+                hashes, note = _hashes_in_cell(cell, None)
+                out.hashes.extend(hashes)
+                out.note = out.note or note
+                continue
+            # Untyped cell in an IOC-ish context: hashes group with the row, the rest are candidates.
+            found, note = _hashes_in_cell(cell, None) if hint is None else ([], None)
+            if found:
+                out.hashes.extend(found)
+                out.note = out.note or note
+                continue
+            out.others.extend(_cell_candidates(cell, hint, None, prov))
+        if out.hashes or out.others:
+            yield out
+
+
+def _group(row: _Row) -> tuple[Optional[FileGroup], list[Candidate]]:
+    """A row with a name or more than one hash is a file; otherwise plain candidates."""
+    singles = list(row.others)
+    hashes = sorted({(h.algorithm or "", h.value) for h in row.hashes}, key=lambda t: (_HASH_ORDER.get(t[0], 99), t[1]))
+    if hashes and (row.name or len(hashes) > 1):
+        return FileGroup(tuple(hashes), row.prov, row.name, row.note), singles
+    for h in row.hashes:
+        singles.append(Candidate(h.kind, h.value, row.prov, h.algorithm, row.note, h.label_conflict))
+    return None, singles
 
 
 def _line_candidates(line: Line) -> Iterable[Candidate]:
@@ -292,9 +384,6 @@ def _line_candidates(line: Line) -> Iterable[Candidate]:
     c = classify(value)
     if c.is_observable:
         yield Candidate(c.kind, c.value, Provenance(line.section, line.container), c.algorithm, note, c.label_conflict)
-
-
-_HASH_SHAPED = re.compile(r"^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}|[0-9a-fA-F]{128})$")
 
 
 def _code_span_candidates(page: Page) -> Iterable[Candidate]:
@@ -338,17 +427,23 @@ def _inline_hash_candidates(page: Page) -> Iterable[Candidate]:
                     yield Candidate(c.kind, c.value, prov, c.algorithm, None, c.label_conflict)
 
 
-def _attack_ids(page: Page) -> list[str]:
-    seen: dict[str, None] = {}
+def _attack(page: Page) -> dict[str, str]:
+    """ATT&CK external ids -> technique title, from tables with an ``ID`` column."""
+    out: dict[str, str] = {}
     for table in page.tables():
-        id_cols = [i for i, h in enumerate(table.header) if h.strip().lower() == "id"]
+        header = [h.strip().lower() for h in table.header]
+        id_cols = [i for i, h in enumerate(header) if h == "id"]
         if not id_cols:
             continue
+        title_col = next((i for i, h in enumerate(header) if "title" in h or h in ("technique", "tactic")), None)
         for row in table.rows:
             for i in id_cols:
                 if i < len(row) and _ATTACK_ID.match(row[i].strip()):
-                    seen.setdefault(row[i].strip(), None)
-    return list(seen)
+                    ext = row[i].strip()
+                    title = row[title_col].strip() if title_col is not None and title_col < len(row) else ""
+                    if ext not in out or (title and not out[ext]):
+                        out[ext] = title
+    return out
 
 
 def parse_advisory(html: str, url: str) -> ParseResult:
@@ -357,8 +452,13 @@ def parse_advisory(html: str, url: str) -> ParseResult:
     result = ParseResult(meta=meta)
 
     found: list[Candidate] = []
+    groups: list[FileGroup] = []
     for table in page.tables():
-        found.extend(_table_candidates(table, _is_ioc_section(table.section)))
+        for row in _table_rows(table, _is_ioc_section(table.section)):
+            group, singles = _group(row)
+            if group:
+                groups.append(group)
+            found.extend(singles)
     for line in page.lines():
         if _is_ioc_section(line.section):
             found.extend(_line_candidates(line))
@@ -366,11 +466,20 @@ def parse_advisory(html: str, url: str) -> ParseResult:
     found.extend(_bare_hash_cell_candidates(page))
     found.extend(_code_span_candidates(page))
 
-    # Deduplicate on (kind, value, algorithm); keep first provenance.
+    # Files first (dedup on hashes+name), then singles not already covered by a file.
+    grouped_hashes: set[tuple[str, str]] = set()
+    seen_groups: set[tuple] = set()
+    for g in groups:
+        key = (g.hashes, g.name)
+        if key in seen_groups:
+            continue
+        seen_groups.add(key)
+        result.files.append(g)
+        grouped_hashes.update(g.hashes)
     seen: set[tuple[str, str, Optional[str]]] = set()
     for c in found:
         key = (c.kind, c.value, c.algorithm)
-        if key in seen:
+        if key in seen or (c.kind == "hash" and (c.algorithm or "", c.value) in grouped_hashes):
             continue
         seen.add(key)
         result.candidates.append(c)
@@ -382,7 +491,7 @@ def parse_advisory(html: str, url: str) -> ParseResult:
             )
 
     result.cves = sorted({m.group(0).upper() for m in _CVE.finditer(page.text())})
-    result.attack_ids = _attack_ids(page)
-    if not result.observables and not result.cves:
+    result.attack = _attack(page)
+    if not result.observables and not result.files and not result.cves:
         result.warnings.append("no observables or CVEs found; is this a CISA advisory page?")
     return result

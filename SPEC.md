@@ -267,11 +267,22 @@ logged with the table caption and row.
 
 ### 5.3 Indicator emission
 
-One indicator per observable value. Compound patterns (several hashes of one
-file) are **not** synthesized in v0.x even though CISA emits them: a table row
-holds one hash, and merging rows into one file object requires a join key the
-HTML does not reliably provide. The diff handles this by comparing the
-*comparison set* of each pattern (§6) rather than raw pattern strings.
+One indicator per observable value, plus one compound indicator per **file
+group**. A file group is a table row with a filename column and one or more
+hash cells, or a vertical property table (`MD5 | <hash>` rows) whose caption
+names the file; a row with two or more hashes and no name is also a group.
+Hashes covered by a group are not emitted again as singles. Pattern shape
+matches CISA's sidecars:
+
+```
+[(file:hashes.'MD5' = '…' OR file:hashes.'SHA-256' = '…') AND file:name = 'ksubdomain']
+[file:hashes.'MD5' = '…' AND file:name = 'j.exe']
+[file:hashes.'MD5' = '…' OR file:hashes.'MD5' = '…']        (two hashes, no name)
+```
+
+Hashes are in a fixed algorithm order (MD5, SHA-1, SHA-256, SHA-512, SHA3-256,
+SHA3-512, SSDEEP, TLSH) then by hex, so the pattern, and therefore the ID, is
+stable. File names without hashes are never emitted.
 
 ```json
 {
@@ -304,21 +315,40 @@ Pattern templates by kind:
 
 String constants in patterns escape `\` as `\\` and `'` as `\'`.
 
-### 5.4 Other objects (Phase 2 unless noted)
+### 5.4 Other objects
 
-- `report` (Phase 1): one per advisory. `name` = `<ALERT CODE> <title>`,
-  `published` = created, `report_types: ["threat-report"]`, `object_refs` = every
-  other emitted object, sorted.
-- `vulnerability` (Phase 1): one per distinct CVE mentioned anywhere in the body,
-  `external_references: [{"source_name": "cve", "external_id": "CVE-…"}]`.
-  Optional `--kev` flag adds `{"source_name": "cisa-kev", ...}` when the CVE is in the KEV feed.
-- `attack-pattern` (Phase 2): one per distinct ATT&CK ID in the tactic tables,
-  `external_references: [{"source_name": "mitre-attack", "external_id": "T…", "url": "https://attack.mitre.org/techniques/T…"}]`.
-  Deterministic ID from the external ID; no attempt to reuse ATT&CK's own STIX IDs
-  (that needs the ATT&CK dataset; Phase 3 option).
-- `malware`, `threat-actor`, `relationship` (Phase 2): named families from the
-  title and IOC-table captions only. No actor attribution beyond what the
-  publication states in its own words.
+- `report`: one per advisory. `name` = `<ALERT CODE> <title>`, `published` =
+  created, `report_types: ["threat-report"]`, `object_refs` = every other
+  emitted object, sorted.
+- `vulnerability`: one per distinct CVE mentioned anywhere in the body,
+  `external_references: [{"source_name": "cve", "external_id": "CVE-…", "url": …}]`.
+  `--kev [PATH_OR_URL]` loads the CISA KEV catalog (live feed by default) and,
+  for CVEs in it, appends a `cisa-kev` reference (no `external_id`: the
+  validator treats any `CVE-…` external_id as a CVE reference and requires
+  `source_name: cve`) and "In CISA KEV since <dateAdded>; remediation due
+  <dueDate>; known ransomware campaign use." to the description.
+- `attack-pattern`: one per distinct ATT&CK ID in tables with an `ID` column,
+  `name` = the row's technique title when the table has one, else the ID;
+  `external_references: [{"source_name": "mitre-attack", "external_id": "T…", "url": "https://attack.mitre.org/techniques/T1566/001/"}]`
+  (tactics use `/tactics/TA0010/`). Always keyed globally on the external ID
+  regardless of `--id-scope`: the object describes the technique, not a sighting.
+  No attempt to reuse ATT&CK's own STIX IDs (needs the ATT&CK dataset; Phase 3).
+- **Subject** (`malware` or `threat-actor`): at most one per advisory, derived
+  from the title by fixed patterns in `dstix/subject.py`:
+  `#StopRansomware: <Name> Ransomware` → malware, `malware_types: ["ransomware"]`;
+  `<Name> (Malware|Ransomware|Stealer|Backdoor|…)` → malware; a leading noun
+  phrase ending in "Actors" (`Russian Military Cyber Actors Target …`) →
+  threat-actor, unless the phrase is generic ("Threat Actors"). Titles that name
+  nothing ("2023 Top Routinely Exploited Vulnerabilities") get no subject. The
+  object's description says it was derived from the title.
+- `relationship` (SROs), only when a subject exists, all advisory-level:
+  `indicator indicates subject` for every indicator; `subject uses
+  attack-pattern` for every attack-pattern; `malware exploits vulnerability` or
+  `threat-actor targets vulnerability` for every CVE. This is the granularity of
+  CISA's own sidecars (every indicator in a LummaC2 advisory `indicates`
+  LummaC2). Each SRO's `description` says "Advisory-level attribution" so a
+  consumer knows it is coarse. Per-indicator attribution (this IP is C2 for this
+  stage) is not an extraction problem and is not attempted.
 - Custom properties use the `x_dstix_` prefix and are off by default
   (`--extensions` enables them). Default output has no custom properties so that
   `--strict` passes without exceptions.
@@ -407,18 +437,19 @@ Exit codes: 0 ok, 1 usage, 2 validation failed, 3 fetch failed, 4 parse produced
 
 ## 10. Phases
 
-- **Phase 1 (v0.1):** fetch, CSA parser, indicators + report + vulnerabilities,
-  validator gate, diff, three fixtures.
-- **Phase 2 (v0.2):** attack-pattern, malware, relationships, `--tlp`, `--kev`,
-  five fixtures, CI.
+- **Phase 1 (v0.1, done):** fetch, CSA parser, indicators + report + vulnerabilities,
+  validator gate, diff, six fixtures (five held out), CI.
+- **Phase 2 (v0.2, done):** file groups with compound patterns, attack-pattern,
+  title-derived subject, advisory-level relationships, `--tlp`, `--kev`,
+  `--id-scope`.
 - **Phase 3:** STIX 1.x sidecars via `stix2-elevator`; ATT&CK canonical IDs via
-  the ATT&CK dataset; ICS advisories as a second parser.
+  the ATT&CK dataset; ICS advisories and pre-2023 templates as new fixture
+  rounds; caption-scoped attribution for multi-family advisories.
 
 ## 11. Open questions
 
-1. Should compound file patterns be synthesized when a table caption names one
-   sample and lists several hash types for it? (Requires per-table heuristics;
-   deferred until a second fixture shows the same layout.)
+1. (Resolved in Phase 2) Compound file patterns are synthesized from
+   filename+hash rows and from captioned vertical property tables; see §5.3.
 2. `created`/`modified` at midnight UTC loses CISA's actual publication time. The
    sidecar's `report.published` has the real timestamp; use it when a sidecar is
    present? (Leaning no: output must not depend on whether a sidecar exists.)

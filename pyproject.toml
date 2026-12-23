@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "deterministic-stix-extractor"
-version = "0.1.0.dev0"
+version = "0.2.0.dev0"
 description = "Extract candidate STIX 2.1 objects with deterministic identifiers from public CISA/JCDC publications."
 readme = "README.md"
 license = {text = "Apache-2.0"}

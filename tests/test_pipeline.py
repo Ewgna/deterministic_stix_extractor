@@ -76,12 +76,13 @@ def test_parse_candidates(synthetic_html, synthetic_url):
         ("ipv6", "2001:db8::1", None),
         ("email", "admin@evil-example.com", None),
         ("url", "http://198.51.100.9/x", None),
-        # Outside the IOC section: single-token <code>, vertical property table, bare hash cell.
+        # Outside the IOC section: single-token <code> and a bare hash cell.
         ("domain", "smm2021.net", None),
-        ("hash", "a" * 32, "MD5"),
-        ("hash", "b" * 64, "SHA-256"),
         ("hash", "c" * 32, "MD5"),
     }
+    # The vertical property table is one file group, not two single hashes.
+    assert [(g.name, g.hashes) for g in r.files] == [("stage1.exe", (("MD5", "a" * 32), ("SHA-256", "b" * 64)))]
+    assert r.attack == {"T1566": "Phishing", "T1566.001": "Phishing: Spearphishing Attachment", "TA0010": "Exfiltration"}
     # Prose observables outside <code> and multi-token code spans are not extracted.
     assert not any(c.value.startswith("https://c2.evil-example.com") for c in r.observables)
     assert not any(c.value in ("203.0.113.7", "111.111.111.111") for c in r.observables)
@@ -108,9 +109,16 @@ def test_bundle_shape_and_determinism(synthetic_html, synthetic_url):
     b2, _ = extract(synthetic_html, synthetic_url)
     assert dumps(b1) == dumps(b2)
     types = sorted(o["type"] for o in b1["objects"])
-    assert types.count("indicator") == 15
+    assert types.count("indicator") == 14
     assert types.count("vulnerability") == 2
+    assert types.count("attack-pattern") == 3
     assert types.count("report") == 1
+    assert "malware" not in types and "threat-actor" not in types and "relationship" not in types, "no subject in this title"
+    fi = next(o for o in b1["objects"] if o["type"] == "indicator" and "file:name" in o["pattern"])
+    assert fi["pattern"] == "[(file:hashes.'MD5' = '" + "a" * 32 + "' OR file:hashes.'SHA-256' = '" + "b" * 64 + "') AND file:name = 'stage1.exe']"
+    assert fi["name"] == "file: stage1.exe"
+    ap = next(o for o in b1["objects"] if o["type"] == "attack-pattern" and o["name"] == "Exfiltration")
+    assert ap["external_references"][0] == {"source_name": "mitre-attack", "external_id": "TA0010", "url": "https://attack.mitre.org/tactics/TA0010/"}
     ids = [o["id"] for o in b1["objects"]]
     assert ids == sorted(ids, key=lambda i: (i.split("--")[0], i)), "objects sorted by (type, id)"
     report = next(o for o in b1["objects"] if o["type"] == "report")
@@ -172,6 +180,57 @@ def test_bundle_passes_strict_validator(synthetic_html, synthetic_url):
         assert results.is_valid, problems
 
 
+# --- subject and relationships -------------------------------------------------
+
+def test_subject_and_relationships(synthetic_html, synthetic_url):
+    from dstix.subject import subject_from_title
+    assert subject_from_title("#StopRansomware: Medusa Ransomware").name == "Medusa"
+    assert subject_from_title("Threat Actors Deploy LummaC2 Malware to Exfiltrate Data").name == "LummaC2"
+    assert subject_from_title("Russian Military Cyber Actors Target US Infrastructure").kind == "threat-actor"
+    assert subject_from_title("Threat Actors Do Things") is None
+    assert subject_from_title("2023 Top Routinely Exploited Vulnerabilities") is None
+
+    html = synthetic_html.replace("<h1>Synthetic Advisory Title</h1>", "<h1>#StopRansomware: Synthetica Ransomware</h1>")
+    b, r = extract(html, synthetic_url)
+    by_type = {}
+    for o in b["objects"]:
+        by_type.setdefault(o["type"], []).append(o)
+    mal = by_type["malware"][0]
+    assert mal["name"] == "Synthetica" and mal["is_family"] is True and mal["malware_types"] == ["ransomware"]
+    rels = by_type["relationship"]
+    kinds = {(x["relationship_type"], x["source_ref"].split("--")[0], x["target_ref"].split("--")[0]) for x in rels}
+    assert kinds == {("indicates", "indicator", "malware"), ("uses", "malware", "attack-pattern"), ("exploits", "malware", "vulnerability")}
+    assert sum(1 for x in rels if x["relationship_type"] == "indicates") == len(by_type["indicator"])
+    assert all("Advisory-level attribution" in x["description"] for x in rels)
+    report = by_type["report"][0]
+    assert set(report["object_refs"]) == {o["id"] for o in b["objects"] if o["type"] != "report"}
+    # Threat-actor subject uses "targets" for vulnerabilities.
+    html2 = synthetic_html.replace("<h1>Synthetic Advisory Title</h1>", "<h1>Ruritanian State Cyber Actors Target Everything</h1>")
+    b2, _ = extract(html2, synthetic_url)
+    assert {x["relationship_type"] for x in b2["objects"] if x["type"] == "relationship"} == {"indicates", "uses", "targets"}
+    assert next(o for o in b2["objects"] if o["type"] == "threat-actor")["name"] == "Ruritanian State Cyber Actors"
+
+
+def test_kev_annotation(synthetic_html, synthetic_url):
+    kev = {"CVE-2023-34362": {"cveID": "CVE-2023-34362", "dateAdded": "2023-06-02", "dueDate": "2023-06-23", "knownRansomwareCampaignUse": "Known"}}
+    _, r = extract(synthetic_html, synthetic_url)
+    b = build_bundle(r, kev=kev)
+    v = {o["name"]: o for o in b["objects"] if o["type"] == "vulnerability"}
+    assert any(ref["source_name"] == "cisa-kev" for ref in v["CVE-2023-34362"]["external_references"])
+    assert "In CISA KEV since 2023-06-02; remediation due 2023-06-23; known ransomware campaign use." in v["CVE-2023-34362"]["description"]
+    assert not any(ref["source_name"] == "cisa-kev" for ref in v["CVE-2024-0001"]["external_references"])
+
+
+def test_subject_bundles_pass_strict_validator(synthetic_html, synthetic_url):
+    stix2validator = pytest.importorskip("stix2validator")
+    for title in ("#StopRansomware: Synthetica Ransomware", "Ruritanian State Cyber Actors Target Everything"):
+        html = synthetic_html.replace("<h1>Synthetic Advisory Title</h1>", f"<h1>{title}</h1>")
+        _, r = extract(html, synthetic_url)
+        text = dumps(build_bundle(r, kev={"CVE-2023-34362": {"cveID": "CVE-2023-34362", "dateAdded": "2023-06-02"}}))
+        res = stix2validator.validate_string(text, stix2validator.ValidationOptions(strict=True, disabled=VALIDATOR_DISABLED))
+        assert res.is_valid, [str(e) for e in res.errors] + [str(w) for w in res.warnings]
+
+
 # --- diff -------------------------------------------------------------------
 
 def test_comparison_set_normalizes_hash_paths_and_case():
@@ -207,7 +266,7 @@ def test_diff_bundles(synthetic_html, synthetic_url):
         ],
     }
     res = diff_bundles(ours, theirs)
-    assert res.theirs == 3 and res.ours == 15
+    assert res.theirs == 3 and res.ours == 14
     assert res.misses == {("domain-name:value", "missing.example")}
     assert ("file:hashes.MD5", "4afdc05708b8b39c82e60abe3ace55db") in res.shared
     assert res.recall == pytest.approx(2 / 3)

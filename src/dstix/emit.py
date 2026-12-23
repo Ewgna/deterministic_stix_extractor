@@ -13,7 +13,8 @@ import uuid
 from typing import Any, Iterable
 
 from .ids import DEFAULT_NAMESPACE, sdo_id
-from .model import AdvisoryMeta, Candidate
+from .model import AdvisoryMeta, Candidate, FileGroup
+from .subject import Subject
 
 SPEC_VERSION = "2.1"
 
@@ -125,6 +126,105 @@ def indicator(
     }
 
 
+def file_pattern(group: FileGroup) -> str:
+    """``[(file:hashes.MD5 = 'a' OR file:hashes.'SHA-256' = 'b') AND file:name = 'n']``.
+
+    Hashes are in canonical algorithm order; a lone hash drops the parentheses;
+    a group without a name is just the hash disjunction.
+    """
+    terms = [f"file:hashes.'{algo}' = {pattern_literal(hexv)}" for algo, hexv in group.hashes]
+    disjunction = " OR ".join(terms)
+    if group.name:
+        head = f"({disjunction})" if len(terms) > 1 else disjunction
+        return f"[{head} AND file:name = {pattern_literal(group.name)}]"
+    return f"[{disjunction}]"
+
+
+def file_indicator(
+    group: FileGroup,
+    meta: AdvisoryMeta,
+    namespace: uuid.UUID = DEFAULT_NAMESPACE,
+    id_scope: str = "advisory",
+) -> dict[str, Any]:
+    """One indicator per file group, compound pattern, CISA-style."""
+    pattern = file_pattern(group)
+    label = group.name or group.hashes[0][1]
+    parts = [f"From {meta.alert_code}, {group.provenance.describe()}."]
+    if group.note:
+        parts.append(f"Annotation: {group.note}.")
+    return {
+        "type": "indicator",
+        "spec_version": SPEC_VERSION,
+        "id": sdo_id("indicator", _scoped_key(pattern, meta, id_scope), namespace),
+        "created": meta.created_ts,
+        "modified": meta.modified_ts,
+        "name": f"file: {label}",
+        "description": " ".join(parts),
+        "indicator_types": ["malicious-activity"],
+        "pattern": pattern,
+        "pattern_type": "stix",
+        "pattern_version": SPEC_VERSION,
+        "valid_from": meta.created_ts,
+        "external_references": [_external_reference(meta)],
+    }
+
+
+def attack_pattern(ext_id: str, title: str, meta: AdvisoryMeta, namespace: uuid.UUID = DEFAULT_NAMESPACE) -> dict[str, Any]:
+    """One attack-pattern per ATT&CK id. Always global: the object describes the
+    technique, not this advisory's use of it (SPEC §4)."""
+    path = f"tactics/{ext_id}/" if ext_id.startswith("TA") else f"techniques/{ext_id.replace('.', '/')}/"
+    return {
+        "type": "attack-pattern",
+        "spec_version": SPEC_VERSION,
+        "id": sdo_id("attack-pattern", ext_id, namespace),
+        "created": meta.created_ts,
+        "modified": meta.modified_ts,
+        "name": title or ext_id,
+        "description": f"MITRE ATT&CK {ext_id}, as referenced by {meta.alert_code}.",
+        "external_references": [
+            {"source_name": "mitre-attack", "external_id": ext_id, "url": f"https://attack.mitre.org/{path}"},
+            _external_reference(meta),
+        ],
+    }
+
+
+_SUBJECT_NOTE = "Advisory subject derived from the title of {code}; coarse, advisory-level attribution."
+
+
+def subject_object(subject: Subject, meta: AdvisoryMeta, namespace: uuid.UUID = DEFAULT_NAMESPACE, id_scope: str = "advisory") -> dict[str, Any]:
+    """The advisory's malware family or threat actor, named in the title."""
+    obj: dict[str, Any] = {
+        "type": subject.kind,
+        "spec_version": SPEC_VERSION,
+        "id": sdo_id(subject.kind, _scoped_key(subject.name, meta, id_scope), namespace),
+        "created": meta.created_ts,
+        "modified": meta.modified_ts,
+        "name": subject.name,
+        "description": _SUBJECT_NOTE.format(code=meta.alert_code),
+        "external_references": [_external_reference(meta)],
+    }
+    if subject.kind == "malware":
+        obj["is_family"] = True
+        if subject.malware_types:
+            obj["malware_types"] = list(subject.malware_types)
+    return obj
+
+
+def relationship(rel_type: str, source_id: str, target_id: str, meta: AdvisoryMeta, namespace: uuid.UUID = DEFAULT_NAMESPACE) -> dict[str, Any]:
+    """An SRO keyed on ``type|source|target``; the ids already carry the scope."""
+    return {
+        "type": "relationship",
+        "spec_version": SPEC_VERSION,
+        "id": sdo_id("relationship", f"{rel_type}|{source_id}|{target_id}", namespace),
+        "created": meta.created_ts,
+        "modified": meta.modified_ts,
+        "relationship_type": rel_type,
+        "source_ref": source_id,
+        "target_ref": target_id,
+        "description": f"Advisory-level attribution from {meta.alert_code}: every object of this kind in the advisory is related to its subject.",
+    }
+
+
 def vulnerability(
     cve: str,
     meta: AdvisoryMeta,
@@ -145,6 +245,26 @@ def vulnerability(
             _external_reference(meta),
         ],
     }
+
+
+def annotate_kev(vuln: dict[str, Any], entry: dict[str, Any]) -> None:
+    """Add the CISA KEV reference and dates to a vulnerability object, in place."""
+    # No external_id here: the validator treats any "CVE-…" external_id as a
+    # CVE reference and then requires source_name == "cve".
+    vuln["external_references"].append(
+        {
+            "source_name": "cisa-kev",
+            "description": f"CISA Known Exploited Vulnerabilities catalog entry for {vuln['name']}",
+            "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+        }
+    )
+    added, due = entry.get("dateAdded"), entry.get("dueDate")
+    bits = [f"In CISA KEV since {added}" if added else "In CISA KEV"]
+    if due:
+        bits.append(f"remediation due {due}")
+    if entry.get("knownRansomwareCampaignUse", "").lower() == "known":
+        bits.append("known ransomware campaign use")
+    vuln["description"] = f"{vuln['description']} {'; '.join(bits)}."
 
 
 def report(meta: AdvisoryMeta, object_refs: Iterable[str], namespace: uuid.UUID = DEFAULT_NAMESPACE) -> dict[str, Any]:
