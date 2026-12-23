@@ -1,0 +1,142 @@
+"""Command-line entry point. See SPEC §8 for the contract and exit codes."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import __version__, extract
+from .diff import diff_bundles, load_bundle
+from .emit import VALIDATOR_DISABLED, dumps
+from .fetch import FetchError, alert_code_from_url, discover_sidecars, fetch_bytes, load_html
+from .ids import DEFAULT_NAMESPACE, namespace_from
+from .parse import ParseError
+
+EXIT_OK, EXIT_USAGE, EXIT_VALIDATION, EXIT_FETCH, EXIT_EMPTY = 0, 1, 2, 3, 4
+
+
+def _err(msg: str) -> None:
+    print(f"dstix: {msg}", file=sys.stderr)
+
+
+def cmd_extract(args: argparse.Namespace) -> int:
+    try:
+        html, url = load_html(args.source)
+    except FetchError as exc:
+        _err(str(exc))
+        return EXIT_FETCH
+    namespace = namespace_from(args.namespace) if args.namespace else DEFAULT_NAMESPACE
+    try:
+        bundle, result = extract(html, url, namespace, tlp_clear=(args.tlp == "clear"))
+    except ParseError as exc:
+        _err(str(exc))
+        return EXIT_EMPTY
+    for w in result.warnings:
+        _err(f"warning: {w}")
+    if not bundle["objects"]:
+        _err("no candidates extracted")
+        return EXIT_EMPTY
+    text = dumps(bundle)
+    if args.out:
+        Path(args.out).write_text(text, encoding="utf-8")
+        _err(f"wrote {len(bundle['objects'])} objects to {args.out}")
+    else:
+        sys.stdout.write(text)
+    if result.meta.sidecar_urls:
+        _err("sidecars: " + ", ".join(result.meta.sidecar_urls))
+    return EXIT_OK
+
+
+def cmd_diff(args: argparse.Namespace) -> int:
+    res = diff_bundles(load_bundle(args.ours), load_bundle(args.theirs))
+    if args.json:
+        print(json.dumps(res.to_json(), indent=2))
+    else:
+        print(res.render())
+    return EXIT_OK
+
+
+def cmd_validate(args: argparse.Namespace) -> int:
+    exe = shutil.which("stix2_validator")
+    if not exe:
+        _err("stix2_validator not found; pip install stix2-validator")
+        return EXIT_USAGE
+    cmd = [exe, "--strict", "--disable", VALIDATOR_DISABLED, *args.bundles]
+    proc = subprocess.run(cmd, check=False)
+    return EXIT_OK if proc.returncode == 0 else EXIT_VALIDATION
+
+
+def cmd_fetch_fixture(args: argparse.Namespace) -> int:
+    try:
+        html, url = load_html(args.url)
+    except FetchError as exc:
+        _err(str(exc))
+        return EXIT_FETCH
+    code = alert_code_from_url(url)
+    if not code:
+        _err(f"cannot derive an alert code from {url}")
+        return EXIT_USAGE
+    out = Path(args.out) / code
+    if out.exists() and not args.force:
+        _err(f"{out} exists; use --force to overwrite")
+        return EXIT_USAGE
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "page.html").write_text(html, encoding="utf-8")
+    fetched = [url]
+    for sc in discover_sidecars(html, url):
+        name = {"json": "sidecar.json", "xml": "sidecar.xml", "stix1": "sidecar.stix"}[sc.kind]
+        try:
+            (out / name).write_bytes(fetch_bytes(sc.url))
+            fetched.append(sc.url)
+        except FetchError as exc:
+            _err(f"warning: {exc}")
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    (out / "SOURCE").write_text("\n".join([f"fetched {stamp}", *fetched]) + "\n", encoding="utf-8")
+    if not (out / "expect.json").exists():
+        (out / "expect.json").write_text(json.dumps({"min_recall": 0.0, "max_extras": 10**6}, indent=2) + "\n", encoding="utf-8")
+    _err(f"wrote fixture {out}")
+    return EXIT_OK
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="dstix", description="Deterministic STIX 2.1 extraction from public CISA/JCDC publications.")
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    e = sub.add_parser("extract", help="advisory URL or saved HTML -> STIX 2.1 bundle")
+    e.add_argument("source", help="https URL or path to saved page.html")
+    e.add_argument("--out", help="write bundle here instead of stdout")
+    e.add_argument("--namespace", help="UUID or URN for SDO id derivation (default: project namespace)")
+    e.add_argument("--tlp", choices=["clear"], help="attach the TLP 2.0 marking")
+    e.set_defaults(func=cmd_extract)
+
+    d = sub.add_parser("diff", help="compare indicator pairs against a CISA sidecar")
+    d.add_argument("ours")
+    d.add_argument("theirs")
+    d.add_argument("--json", action="store_true")
+    d.set_defaults(func=cmd_diff)
+
+    v = sub.add_parser("validate", help=f"stix2_validator --strict --disable {VALIDATOR_DISABLED}")
+    v.add_argument("bundles", nargs="+")
+    v.set_defaults(func=cmd_validate)
+
+    f = sub.add_parser("fetch-fixture", help="save page + sidecars under tests/fixtures/<CODE>/")
+    f.add_argument("url")
+    f.add_argument("--out", default="tests/fixtures")
+    f.add_argument("--force", action="store_true")
+    f.set_defaults(func=cmd_fetch_fixture)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())

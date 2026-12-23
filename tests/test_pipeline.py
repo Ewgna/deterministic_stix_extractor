@@ -1,0 +1,177 @@
+"""End-to-end tests on the synthetic advisory page (see conftest)."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+
+import pytest
+
+from dstix import build_bundle, extract
+from dstix.diff import comparison_set, diff_bundles
+from dstix.emit import TLP_CLEAR, VALIDATOR_DISABLED, dumps, pattern_literal
+from dstix.fetch import alert_code_from_url, discover_sidecars
+from dstix.ids import namespace_from
+from dstix.parse import parse_advisory
+from dstix.parse.blocks import reduce_html
+
+
+# --- blocks ----------------------------------------------------------------
+
+def test_reduce_html_sections_tables_and_skips_scripts(synthetic_html):
+    page = reduce_html(synthetic_html)
+    assert page.title == "Synthetic Advisory Title"
+    sections = {b.section for b in page.blocks}
+    assert {"Summary", "Technical Details", "Indicators of Compromise", "Version History"} <= sections
+    assert "should-not-appear" not in page.text()
+    ioc_tables = page.tables("Indicators of Compromise")
+    assert [t.caption for t in ioc_tables] == ["Table 6. Executable Hashes", "Table 7. DLL Binaries"]
+    assert ioc_tables[0].header == ["Executables", "Type"]
+    assert len(ioc_tables[0].rows) == 5
+
+
+# --- fetch helpers ----------------------------------------------------------
+
+def test_discover_sidecars_all_conventions_no_pdf_no_dupes(synthetic_html, synthetic_url):
+    found = discover_sidecars(synthetic_html, synthetic_url)
+    urls = [s.url for s in found]
+    assert urls == [
+        "https://www.cisa.gov/sites/default/files/2025-05/AA99-001A.stix_.xml",
+        "https://www.cisa.gov/sites/default/files/2025-05/AA99-001A-Synthetic-Advisory.stix_.json",
+        "https://www.cisa.gov/sites/default/files/2026-10/AA99-001A-stix.json",
+        "https://www.cisa.gov/sites/default/files/2022-11/AA99-001A.stix",
+    ]
+    assert [s.kind for s in found] == ["xml", "json", "json", "stix1"]
+
+
+def test_alert_code_from_url():
+    assert alert_code_from_url("https://www.cisa.gov/news-events/cybersecurity-advisories/aa25-141b") == "AA25-141B"
+    assert alert_code_from_url("https://www.cisa.gov/news-events/alerts/2021/05/19/update") is None
+
+
+# --- parser -----------------------------------------------------------------
+
+def test_parse_meta(synthetic_html, synthetic_url):
+    r = parse_advisory(synthetic_html, synthetic_url)
+    assert r.meta.alert_code == "AA99-001A"
+    assert r.meta.title == "Synthetic Advisory Title"
+    assert r.meta.released == date(2025, 5, 21)
+    assert r.meta.modified == date(2025, 6, 3), "latest Version History date wins"
+    assert r.meta.created_ts == "2025-05-21T00:00:00.000Z"
+    assert len(r.meta.sidecar_urls) == 4
+
+
+def test_parse_candidates(synthetic_html, synthetic_url):
+    r = parse_advisory(synthetic_html, synthetic_url)
+    obs = {(c.kind, c.value, c.algorithm) for c in r.observables}
+    assert obs == {
+        ("hash", "4afdc05708b8b39c82e60abe3ace55db", "MD5"),
+        ("hash", "3b267fa5e1d1b18411c22e97b367258986e871e5", "SHA-1"),
+        ("hash", "ca47c8710c4ffb4908a42bd986b14cddcca39e30bb0b11ed5ca16fe8922a468b", "SHA-256"),
+        ("hash", "98304:SQCt+uKTFy+XHBflMPzidUtyWmk60KAOmG:DCh0BfMEWt66DG", "SSDEEP"),
+        ("domain", "pinkipinevazzey.pw", None),
+        ("domain", "blast-hubs.com", None),
+        ("domain", "fragnantbui.shop", None),
+        ("ipv4", "198.51.100.0/24", None),
+        ("ipv6", "2001:db8::1", None),
+        ("email", "admin@evil-example.com", None),
+        ("url", "http://198.51.100.9/x", None),
+    }
+    # Technical Details observables are deliberately not extracted.
+    assert not any(c.value.startswith("https://c2.evil-example.com") for c in r.observables)
+    assert not any(c.value == "203.0.113.7" for c in r.observables)
+    # Annotation and label conflict survive into the candidate.
+    md5 = next(c for c in r.observables if c.algorithm == "MD5")
+    assert md5.note == "Loader.exe from November 2023"
+    assert md5.provenance.describe() == "section 'Indicators of Compromise', Table 6. Executable Hashes, row 1"
+    sha1 = next(c for c in r.observables if c.algorithm == "SHA-1")
+    assert sha1.label_conflict == "TLSH"
+    assert any("labeled TLSH" in w for w in r.warnings)
+    # Whole-page sweeps.
+    assert r.cves == ["CVE-2023-34362", "CVE-2024-0001"]
+    assert r.attack_ids == ["T1566", "T1566.001", "TA0010"]
+
+
+# --- emit -------------------------------------------------------------------
+
+def test_pattern_literal_escapes():
+    assert pattern_literal("it's a \\ path") == "'it\\'s a \\\\ path'"
+
+
+def test_bundle_shape_and_determinism(synthetic_html, synthetic_url):
+    b1, r1 = extract(synthetic_html, synthetic_url)
+    b2, _ = extract(synthetic_html, synthetic_url)
+    assert dumps(b1) == dumps(b2)
+    types = sorted(o["type"] for o in b1["objects"])
+    assert types.count("indicator") == 11
+    assert types.count("vulnerability") == 2
+    assert types.count("report") == 1
+    ids = [o["id"] for o in b1["objects"]]
+    assert ids == sorted(ids, key=lambda i: (i.split("--")[0], i)), "objects sorted by (type, id)"
+    report = next(o for o in b1["objects"] if o["type"] == "report")
+    assert set(report["object_refs"]) == {o["id"] for o in b1["objects"] if o["type"] != "report"}
+    assert report["name"] == "AA99-001A Synthetic Advisory Title"
+    ind = next(o for o in b1["objects"] if o["type"] == "indicator" and "SHA-1" in o["pattern"])
+    assert ind["pattern"] == "[file:hashes.'SHA-1' = '3b267fa5e1d1b18411c22e97b367258986e871e5']"
+    assert "labeled this TLSH" in ind["description"]
+    assert ind["modified"] == "2025-06-03T00:00:00.000Z"
+    assert "object_marking_refs" not in ind
+
+
+def test_namespace_override_and_tlp(synthetic_html, synthetic_url):
+    _, r = extract(synthetic_html, synthetic_url)
+    default = build_bundle(r)
+    other = build_bundle(r, namespace_from("urn:example:other"), tlp_clear=True)
+    assert {o["id"] for o in default["objects"]}.isdisjoint({o["id"] for o in other["objects"] if o["type"] != "marking-definition"})
+    marks = [o for o in other["objects"] if o["type"] == "marking-definition"]
+    assert marks == [TLP_CLEAR]
+    assert all(o["object_marking_refs"] == [TLP_CLEAR["id"]] for o in other["objects"] if o["type"] != "marking-definition")
+
+
+def test_bundle_passes_strict_validator(synthetic_html, synthetic_url):
+    stix2validator = pytest.importorskip("stix2validator", reason="pip install stix2-validator for the conformance gate")
+    for tlp in (False, True):
+        _, r = extract(synthetic_html, synthetic_url)
+        text = dumps(build_bundle(r, tlp_clear=tlp))
+        opts = stix2validator.ValidationOptions(strict=True, disabled=VALIDATOR_DISABLED)
+        results = stix2validator.validate_string(text, opts)
+        problems = [str(e) for e in results.errors] + [str(w) for w in results.warnings]
+        assert results.is_valid, problems
+
+
+# --- diff -------------------------------------------------------------------
+
+def test_comparison_set_normalizes_hash_paths_and_case():
+    cisa = ("[(file:hashes.'SHA-1' = 'E330E5B7F62CA55CB6E6C97406E0B56878806960' OR file:hashes.MD5 = '1BCF03B31489B63436D4216249BBF246' "
+            "OR file:hashes.SSDEEP = '98304:SQCt+uKTFy+XHBflMPzidUtyWmk60KAOmG:DCh0BfMEWt66DG') AND file:name = '1bcf03b31489b63436d4216249bbf246.msi']")
+    assert comparison_set(cisa) == {
+        ("file:hashes.SHA-1", "e330e5b7f62ca55cb6e6c97406e0b56878806960"),
+        ("file:hashes.MD5", "1bcf03b31489b63436d4216249bbf246"),
+        ("file:hashes.SSDEEP", "98304:SQCt+uKTFy+XHBflMPzidUtyWmk60KAOmG:DCh0BfMEWt66DG"),
+        ("file:name", "1bcf03b31489b63436d4216249bbf246.msi"),
+    }
+    ours = "[file:hashes.'MD5' = '1bcf03b31489b63436d4216249bbf246']"
+    assert comparison_set(ours) <= comparison_set(cisa)
+    assert comparison_set("[domain-name:value = 'Example.COM']") == {("domain-name:value", "example.com")}
+    assert comparison_set("[url:value = 'https://x.example/CaseSensitive']") == {("url:value", "https://x.example/CaseSensitive")}
+
+
+def test_diff_bundles(synthetic_html, synthetic_url):
+    ours, _ = extract(synthetic_html, synthetic_url)
+    theirs = {
+        "type": "bundle",
+        "id": "bundle--00000000-0000-4000-8000-000000000000",
+        "objects": [
+            {"type": "indicator", "pattern": "[file:hashes.MD5 = '4AFDC05708B8B39C82E60ABE3ACE55DB']"},
+            {"type": "indicator", "pattern": "[domain-name:value = 'blast-hubs.com']"},
+            {"type": "indicator", "pattern": "[domain-name:value = 'missing.example']"},
+            {"type": "malware", "name": "ignored"},
+        ],
+    }
+    res = diff_bundles(ours, theirs)
+    assert res.theirs == 3 and res.ours == 11
+    assert res.misses == {("domain-name:value", "missing.example")}
+    assert ("file:hashes.MD5", "4afdc05708b8b39c82e60abe3ace55db") in res.shared
+    assert res.recall == pytest.approx(2 / 3)
+    assert json.dumps(res.to_json())  # serializable
+    assert "MISSES" in res.render()
