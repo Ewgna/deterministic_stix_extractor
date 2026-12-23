@@ -55,9 +55,14 @@ See `tests/fixtures/README.md`.
 
 ## Status
 
-v0.1 draft. The synthetic-page test suite passes and the validator gate is
-wired; real-fixture recall numbers are not yet recorded. See SPEC §10 for the
-phase plan.
+v0.1 draft. Synthetic-page suite passes, validator gate is wired, and the
+first real fixture is in:
+
+| fixture   | indicators (ours / CISA) | recall | precision | note |
+|-----------|--------------------------|--------|-----------|------|
+| AA25-141B | 129 / 125                | 0.942  | 1.000     | misses are sidecar-only file objects absent from the HTML |
+
+See SPEC §10 for the phase plan and `tests/fixtures/README.md` for known gaps.
 
 ## License
 

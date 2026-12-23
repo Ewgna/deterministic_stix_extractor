@@ -26,4 +26,9 @@ Planned set for v0.1 (SPEC §7): AA25-141B, AA24-249A, AA26-281A, one
 
 Known gaps:
 
-- (none recorded yet)
+- **AA25-141B** (recall 0.942, precision 1.000, 2026-12-23): the 8 missed pairs are
+  two compound file indicators in CISA's sidecar (`1bcf03b3…246.msi` and a
+  Cyrillic-homoglyph `ChromeSetup.exe`, each with MD5 + SHA-1 + SSDEEP + name)
+  whose values do not appear anywhere in the advisory HTML. Sidecar-only
+  content; unreachable from the page by any parser. Every hash and domain the
+  page lists is recovered with zero extras.

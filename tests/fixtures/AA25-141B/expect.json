@@ -1,0 +1,13 @@
+{
+  "min_recall": 0.94,
+  "max_extras": 0,
+  "observed_2026-12-23": {
+    "ours": 129,
+    "theirs": 125,
+    "shared_pairs": 129,
+    "misses": 8,
+    "extras": 0,
+    "recall": 0.942,
+    "precision": 1.0
+  }
+}
