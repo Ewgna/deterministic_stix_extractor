@@ -79,35 +79,60 @@ def _advisory_url(ref: str) -> str:
     return ref if ref.lower().startswith("http") else _ADVISORY_BASE + ref.lower()
 
 
+SIDECAR_FILENAMES = {"json": "sidecar.json", "xml": "sidecar.xml", "stix1": "sidecar.stix"}
+
+
+def write_fixture(
+    out_dir: Path,
+    url: str,
+    html: str,
+    sidecars: list[tuple[str, str, bytes]],
+    force: bool = False,
+    note: str = "",
+) -> Path:
+    """Write ``tests/fixtures/<CODE>/`` from already-fetched content.
+
+    ``sidecars`` is ``[(filename, source_url, bytes), ...]``. Shared by the
+    stdlib fetcher and ``scripts/fetch_fixture_browser.py``.
+    """
+    code = alert_code_from_url(url)
+    if not code:
+        raise ValueError(f"cannot derive an alert code from {url}")
+    out = out_dir / code
+    if out.exists() and not force:
+        raise FileExistsError(f"{out} exists; use --force to overwrite")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "page.html").write_text(html, encoding="utf-8")
+    fetched = [url]
+    for name, src, data in sidecars:
+        (out / name).write_bytes(data)
+        fetched.append(src)
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    lines = [f"fetched {stamp}" + (f" {note}" if note else ""), *fetched]
+    (out / "SOURCE").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if not (out / "expect.json").exists():
+        (out / "expect.json").write_text(json.dumps({"min_recall": 0.0, "max_extras": 10**6}, indent=2) + "\n", encoding="utf-8")
+    return out
+
+
 def _fetch_one_fixture(ref: str, out_dir: Path, force: bool) -> int:
     try:
         html, url = load_html(_advisory_url(ref))
     except FetchError as exc:
         _err(str(exc))
         return EXIT_FETCH
-    code = alert_code_from_url(url)
-    if not code:
-        _err(f"cannot derive an alert code from {url}")
-        return EXIT_USAGE
-    out = out_dir / code
-    if out.exists() and not force:
-        _err(f"{out} exists; use --force to overwrite")
-        return EXIT_USAGE
-    out.mkdir(parents=True, exist_ok=True)
-    (out / "page.html").write_text(html, encoding="utf-8")
-    fetched = [url]
+    sidecars: list[tuple[str, str, bytes]] = []
     for sc in discover_sidecars(html, url):
-        name = {"json": "sidecar.json", "xml": "sidecar.xml", "stix1": "sidecar.stix"}[sc.kind]
         try:
-            (out / name).write_bytes(fetch_bytes(sc.url))
-            fetched.append(sc.url)
+            sidecars.append((SIDECAR_FILENAMES[sc.kind], sc.url, fetch_bytes(sc.url)))
         except FetchError as exc:
             _err(f"warning: {exc}")
-    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    (out / "SOURCE").write_text("\n".join([f"fetched {stamp}", *fetched]) + "\n", encoding="utf-8")
-    if not (out / "expect.json").exists():
-        (out / "expect.json").write_text(json.dumps({"min_recall": 0.0, "max_extras": 10**6}, indent=2) + "\n", encoding="utf-8")
-    _err(f"wrote fixture {out} ({len(fetched) - 1} sidecar file(s))")
+    try:
+        out = write_fixture(out_dir, url, html, sidecars, force, note="via urllib")
+    except (ValueError, FileExistsError) as exc:
+        _err(str(exc))
+        return EXIT_USAGE
+    _err(f"wrote fixture {out} ({len(sidecars)} sidecar file(s))")
     return EXIT_OK
 
 

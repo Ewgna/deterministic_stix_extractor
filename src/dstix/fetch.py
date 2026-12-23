@@ -1,10 +1,11 @@
 """Retrieve advisory pages and discover their STIX sidecar links.
 
-cisa.gov sits behind Akamai and answers ``403 Access Denied`` to requests from
-datacenter egress regardless of User-Agent (observed 2026-12-23). Fetching
-works from ordinary networks. When it does not, save the page from a browser
-and pass the file path to the CLI instead; nothing downstream cares how the
-bytes arrived.
+cisa.gov sits behind Akamai's bot filter, which answered ``403 Access Denied``
+to urllib and curl from both a datacenter and a residential (Starlink) network
+on 2026-12-23, regardless of User-Agent. A real browser engine gets through, so
+fixtures are normally fetched with ``scripts/fetch_fixture_browser.py``
+(Playwright + Chromium). ``load_html`` also accepts a saved file; nothing
+downstream cares how the bytes arrived.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ def fetch_bytes(url: str) -> bytes:
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:  # noqa: S310 (https only, caller-supplied)
             return resp.read()
     except urllib.error.HTTPError as exc:
-        hint = " (Akamai blocks datacenter egress; fetch from a normal network or save the page in a browser)" if exc.code == 403 else ""
+        hint = " (Akamai bot filter rejects non-browser clients; use scripts/fetch_fixture_browser.py)" if exc.code == 403 else ""
         raise FetchError(f"HTTP {exc.code} for {url}{hint}") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise FetchError(f"could not fetch {url}: {exc}") from exc
