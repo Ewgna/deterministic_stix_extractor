@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Thin wrapper: ``python scripts/fetch_fixture.py <advisory-url> [--out DIR] [--force]``.
+"""Thin wrapper: ``python scripts/fetch_fixture.py AA26-281A AA26-293A ... [--out DIR] [--force]``.
 
 Equivalent to ``dstix fetch-fixture``; exists so a fixture can be fetched from a
 checkout without ``pip install -e .``.

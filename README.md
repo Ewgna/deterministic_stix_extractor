@@ -47,7 +47,7 @@ Real advisory pages and their sidecars live under `tests/fixtures/<ALERTCODE>/`
 and are what the test suite measures against. Fetch one with:
 
 ```sh
-dstix fetch-fixture https://www.cisa.gov/news-events/cybersecurity-advisories/aa25-141b
+python scripts/fetch_fixture.py AA26-281A AA26-293A AA24-249A AA25-071A AA24-317A
 ```
 
 then edit the generated `expect.json` thresholds once you have looked at the diff.

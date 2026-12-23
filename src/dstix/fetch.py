@@ -17,7 +17,9 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
 
-USER_AGENT = "deterministic_stix_extractor/0.1 (+https://github.com/Ewgna/deterministic_stix_extractor)"
+# A browser-style UA: cisa.gov sits behind Akamai, which answers 403 to
+# unfamiliar agents from some networks. The content is public.
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 TIMEOUT_S = 30
 
 #: Any href containing "stix" and ending in one of these is a sidecar.

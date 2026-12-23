@@ -71,9 +71,17 @@ def cmd_validate(args: argparse.Namespace) -> int:
     return EXIT_OK if proc.returncode == 0 else EXIT_VALIDATION
 
 
-def cmd_fetch_fixture(args: argparse.Namespace) -> int:
+_ADVISORY_BASE = "https://www.cisa.gov/news-events/cybersecurity-advisories/"
+
+
+def _advisory_url(ref: str) -> str:
+    """Accept a full URL or a bare alert code (``AA26-281A`` / ``aa26-281a``)."""
+    return ref if ref.lower().startswith("http") else _ADVISORY_BASE + ref.lower()
+
+
+def _fetch_one_fixture(ref: str, out_dir: Path, force: bool) -> int:
     try:
-        html, url = load_html(args.url)
+        html, url = load_html(_advisory_url(ref))
     except FetchError as exc:
         _err(str(exc))
         return EXIT_FETCH
@@ -81,8 +89,8 @@ def cmd_fetch_fixture(args: argparse.Namespace) -> int:
     if not code:
         _err(f"cannot derive an alert code from {url}")
         return EXIT_USAGE
-    out = Path(args.out) / code
-    if out.exists() and not args.force:
+    out = out_dir / code
+    if out.exists() and not force:
         _err(f"{out} exists; use --force to overwrite")
         return EXIT_USAGE
     out.mkdir(parents=True, exist_ok=True)
@@ -99,8 +107,15 @@ def cmd_fetch_fixture(args: argparse.Namespace) -> int:
     (out / "SOURCE").write_text("\n".join([f"fetched {stamp}", *fetched]) + "\n", encoding="utf-8")
     if not (out / "expect.json").exists():
         (out / "expect.json").write_text(json.dumps({"min_recall": 0.0, "max_extras": 10**6}, indent=2) + "\n", encoding="utf-8")
-    _err(f"wrote fixture {out}")
+    _err(f"wrote fixture {out} ({len(fetched) - 1} sidecar file(s))")
     return EXIT_OK
+
+
+def cmd_fetch_fixture(args: argparse.Namespace) -> int:
+    worst = EXIT_OK
+    for ref in args.refs:
+        worst = max(worst, _fetch_one_fixture(ref, Path(args.out), args.force))
+    return worst
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -132,8 +147,8 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("bundles", nargs="+")
     v.set_defaults(func=cmd_validate)
 
-    f = sub.add_parser("fetch-fixture", help="save page + sidecars under tests/fixtures/<CODE>/")
-    f.add_argument("url")
+    f = sub.add_parser("fetch-fixture", help="save page + sidecars under tests/fixtures/<CODE>/; run from a normal network")
+    f.add_argument("refs", nargs="+", metavar="URL_OR_CODE", help="advisory URLs or bare alert codes, e.g. AA26-281A")
     f.add_argument("--out", default="tests/fixtures")
     f.add_argument("--force", action="store_true")
     f.set_defaults(func=cmd_fetch_fixture)
