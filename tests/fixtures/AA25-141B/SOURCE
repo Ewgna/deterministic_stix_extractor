@@ -1,4 +1,4 @@
-fetched 2026-12-23T18:12:00Z via the Claude desktop browser pane (same-origin fetch; cisa.gov returns 403 to datacenter egress)
+fetched 2026-12-23 ~18:12Z (approximate; not a logged timestamp) via the Claude desktop browser pane (same-origin fetch; cisa.gov returns 403 to datacenter egress)
 https://www.cisa.gov/news-events/cybersecurity-advisories/aa25-141b
 https://www.cisa.gov/sites/default/files/2025-05/AA25-141B-Threat-Actors-Deploy-LummaC2-Malware-to-Exfiltrate-Sensitive-Data-from-Organizations.stix_.json
 page.html is the as-served document (fetch(location.href).text()), not a DOM serialization.

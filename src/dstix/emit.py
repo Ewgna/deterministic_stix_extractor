@@ -83,15 +83,21 @@ def _description(meta: AdvisoryMeta, c: Candidate) -> str:
 
 
 def indicator(c: Candidate, meta: AdvisoryMeta, namespace: uuid.UUID = DEFAULT_NAMESPACE) -> dict[str, Any]:
-    """One indicator per observable. ID derives from the pattern alone, so the
-    same value seen in two advisories yields the same indicator ID; the report
-    objects carry the per-advisory linkage."""
+    """One indicator per observable, keyed on ``<alert code>|<pattern>``.
+
+    Keying on the advisory as well as the pattern means the same domain in two
+    advisories yields two indicators, each with its own source reference. STIX
+    consumers treat equal IDs as versions of one object and keep the newer, so
+    a pattern-only key would silently drop the earlier advisory's provenance.
+    Scripts that want cross-advisory dedupe group on ``pattern``; the join key
+    is still there. (SPEC §4.2)
+    """
     pattern = pattern_for(c)
     label = f"{c.algorithm}" if c.kind == "hash" else c.kind
     return {
         "type": "indicator",
         "spec_version": SPEC_VERSION,
-        "id": sdo_id("indicator", pattern, namespace),
+        "id": sdo_id("indicator", f"{meta.alert_code}|{pattern}", namespace),
         "created": meta.created_ts,
         "modified": meta.modified_ts,
         "name": f"{label}: {c.value}",
@@ -110,7 +116,7 @@ def vulnerability(cve: str, meta: AdvisoryMeta, namespace: uuid.UUID = DEFAULT_N
     return {
         "type": "vulnerability",
         "spec_version": SPEC_VERSION,
-        "id": sdo_id("vulnerability", cve, namespace),
+        "id": sdo_id("vulnerability", f"{meta.alert_code}|{cve}", namespace),
         "created": meta.created_ts,
         "modified": meta.modified_ts,
         "name": cve,

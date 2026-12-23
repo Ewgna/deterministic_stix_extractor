@@ -118,6 +118,18 @@ def test_bundle_shape_and_determinism(synthetic_html, synthetic_url):
     assert "object_marking_refs" not in ind
 
 
+def test_indicator_ids_are_per_advisory(synthetic_html, synthetic_url):
+    from dataclasses import replace
+    from dstix.emit import indicator
+    _, r = extract(synthetic_html, synthetic_url)
+    c = next(c for c in r.observables if c.kind == "domain")
+    a = indicator(c, r.meta)
+    b = indicator(c, replace(r.meta, alert_code="AA99-002A"))
+    assert a["pattern"] == b["pattern"]
+    assert a["id"] != b["id"], "same pattern in two advisories must not collide"
+    assert indicator(c, r.meta)["id"] == a["id"], "but the same advisory is stable"
+
+
 def test_namespace_override_and_tlp(synthetic_html, synthetic_url):
     _, r = extract(synthetic_html, synthetic_url)
     default = build_bundle(r)

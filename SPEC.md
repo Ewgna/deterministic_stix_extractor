@@ -152,10 +152,15 @@ that is a validator bug to report upstream, not a reason to hand-roll harder.
    Changing the namespace changes every SDO ID; it is a one-way door per deployment.
 2. **SDO/SRO IDs** are `uuid5(NAMESPACE, "<type>|<canonical-key>")` where the
    canonical key is:
-   - `indicator`: the normalized STIX pattern string (see §5)
+   - `indicator`: `<alert code>|<normalized STIX pattern>` (see §5). The alert
+     code is part of the key so that the same value in two advisories produces
+     two indicators with separate provenance; a pattern-only key would make a
+     consumer overwrite the earlier advisory's indicator with the later one.
+     Scripts deduplicate across advisories by grouping on `pattern`.
    - `report`: the alert code (`AA25-141B`)
-   - `vulnerability`: the CVE ID, uppercase
-   - `attack-pattern`: the ATT&CK external ID (`T1566.001`, `TA0010`)
+   - `vulnerability`: `<alert code>|<CVE ID uppercase>` (same reasoning as indicators)
+   - `attack-pattern`: the ATT&CK external ID (`T1566.001`, `TA0010`); shared across
+     advisories on purpose, since the object describes the technique, not the sighting
    - `relationship`: `<relationship_type>|<source_id>|<target_id>`
    - `marking-definition`: not emitted; see §5.5
 3. **SCO IDs** follow the spec: `uuid5(SCO_NAMESPACE, canonical_json(id_contributing_properties))`,
@@ -372,7 +377,11 @@ Exit codes: 0 ok, 1 usage, 2 validation failed, 3 fetch failed, 4 parse produced
 2. `created`/`modified` at midnight UTC loses CISA's actual publication time. The
    sidecar's `report.published` has the real timestamp; use it when a sidecar is
    present? (Leaning no: output must not depend on whether a sidecar exists.)
-3. Namespace governance: a single project namespace means two deployments emit
+3. (Resolved 2026-12-23) Indicator IDs were pattern-only, which made the same
+   domain in two advisories one object with the later advisory's provenance
+   winning. Now keyed on `alert_code|pattern`; the intended consumers are
+   scripts, which group on `pattern` when they want cross-advisory dedupe.
+4. Namespace governance: a single project namespace means two deployments emit
    colliding IDs for the same advisory, which is the point, but also means a
    consumer cannot tell which deployment produced an object. `created_by_ref`
    with a per-deployment `identity` would solve it at the cost of one more
