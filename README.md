@@ -55,14 +55,21 @@ See `tests/fixtures/README.md`.
 
 ## Status
 
-v0.1 draft. Synthetic-page suite passes, validator gate is wired, and the
-first real fixture is in:
+v0.1. Six real advisories in `tests/fixtures/`, five of them held out when the
+parser was written. Indicator-pair recall/precision against CISA's own STIX sidecars:
 
-| fixture   | indicators (ours / CISA) | recall | precision | note |
-|-----------|--------------------------|--------|-----------|------|
-| AA25-141B | 129 / 125                | 0.942  | 1.000     | misses are sidecar-only file objects absent from the HTML |
+| fixture | ours / CISA | recall | precision |
+|---|---|---|---|
+| AA24-249A | 220 / 208 | 0.792 | 0.986 |
+| AA25-071A | 29 / 33 | 0.558 | 1.000 |
+| AA25-141B | 129 / 125 | 0.942 | 1.000 |
+| AA26-281A | 797 / 773 | 0.935 | 0.996 |
+| AA26-293A | 19 / 19 | 0.864 | 1.000 |
 
-See SPEC §10 for the phase plan and `tests/fixtures/README.md` for known gaps.
+Every remaining miss is a `file:name` (not emitted until Phase 2), a value that
+does not appear in the advisory HTML, or a case where we disagree with the
+sidecar on purpose. `tests/fixtures/README.md` has the breakdown; SPEC §10 has
+the phase plan.
 
 ## License
 

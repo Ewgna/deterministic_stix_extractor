@@ -29,6 +29,14 @@ SYNTHETIC_HTML = """<!doctype html>
  <a href="/sites/default/files/2025-05/AA99-001A-Synthetic-Advisory.stix_.json">dup JSON</a></p>
 <h2>Technical Details</h2>
 <p>The malware beacons to hxxps://c2[.]evil-example[.]com/gate.php and 203[.]0[.]113[.]7.</p>
+<p>It downloads <code>load2022.exe</code> from <code>smm2021.net</code> and runs <code>cmd.exe /C ping 111.111.111.111</code>.</p>
+<table><caption>Table 5. stage1.exe Properties</caption>
+<tr><th>MD5</th><td>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</td></tr>
+<tr><th>SHA-256</th><td>bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb</td></tr>
+<tr><th>Compiler</th><td>MinGW</td></tr>
+</table>
+<table><tr><th>Resources</th><th>Classes</th><th>Methods</th></tr>
+<tr><td>cccccccccccccccccccccccccccccccc</td><td>Main</td><td>Run</td></tr></table>
 <h2>Indicators of Compromise</h2>
 <p>Disclaimer: vet these indicators before blocking.</p>
 <table><caption>Table 6. Executable Hashes</caption>

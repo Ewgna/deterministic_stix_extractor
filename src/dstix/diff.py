@@ -25,6 +25,8 @@ _COMPARISON = re.compile(
     r"""(?P<path>[a-z0-9-]+:[A-Za-z0-9_.'\-]+)\s*(?:=|!=|LIKE|MATCHES|IN)\s*'(?P<value>(?:[^'\\]|\\.)*)'"""
 )
 _HASH_PATH = re.compile(r"^(file:hashes)\.'?([A-Za-z0-9-]+)'?$")
+_IPV4 = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}(?:/\d{1,2})?$")
+_BARE_URL = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?([^/?#:\s]+)(?::\d+)?/?$", re.I)
 
 
 def _canonical_path(path: str) -> str:
@@ -43,6 +45,14 @@ def comparison_set(pattern: str) -> frozenset[Pair]:
     for m in _COMPARISON.finditer(pattern):
         path = _canonical_path(m.group("path"))
         value = m.group("value").replace("\\'", "'").replace("\\\\", "\\")
+        if path == "url:value":
+            # CISA sidecars put bare hostnames under url:value, and a "Domain"
+            # column can hold ``https://3proxy[.]ru``. Compare a URL with no
+            # path as its host, so representation differences are not misses.
+            m2 = _BARE_URL.match(value)
+            if m2:
+                value = m2.group(1)
+                path = "ipv4-addr:value" if _IPV4.match(value) else "domain-name:value"
         hex_hash = path.startswith("file:hashes.") and not path.endswith(".SSDEEP")
         host_like = path.endswith(":value") and not path.startswith("url:")
         if hex_hash or host_like:

@@ -53,10 +53,17 @@ Block = Table | Line
 
 
 @dataclass
+class CodeSpan:
+    section: str
+    text: str
+
+
+@dataclass
 class Page:
     title: str = ""
     blocks: list[Block] = field(default_factory=list)
     headings: list[tuple[str, str]] = field(default_factory=list)  # (level, text)
+    code_spans: list[CodeSpan] = field(default_factory=list)       # every <code>…</code> on the page
 
     def tables(self, section: Optional[str] = None) -> list[Table]:
         return [b for b in self.blocks if isinstance(b, Table) and (section is None or b.section == section)]
@@ -92,7 +99,9 @@ class _Reducer(HTMLParser):
         self._table: Optional[Table] = None
         self._row: Optional[list[str]] = None
         self._cell: Optional[list[str]] = None
-        self._row_is_header = False
+        self._row_cells = 0
+        self._row_th = 0
+        self._code: Optional[list[str]] = None
         self._in_caption = False
 
     # -- helpers -----------------------------------------------------------
@@ -112,6 +121,8 @@ class _Reducer(HTMLParser):
             return
         if self._skip_depth:
             return
+        if tag == "code":
+            self._code = []
         if tag == "title":
             self._in_title = True
         elif tag in _HEADINGS:
@@ -124,10 +135,11 @@ class _Reducer(HTMLParser):
             if tag == "caption":
                 self._in_caption, self._buf = True, []
             elif tag == "tr":
-                self._row, self._row_is_header = [], False
+                self._row, self._row_cells, self._row_th = [], 0, 0
             elif tag in ("td", "th"):
                 self._cell = []
-                self._row_is_header = self._row_is_header or tag == "th"
+                self._row_cells += 1
+                self._row_th += tag == "th"
             elif tag == "br" and self._cell is not None:
                 self._cell.append(" ")
         elif tag in _LINE_TAGS:
@@ -142,6 +154,11 @@ class _Reducer(HTMLParser):
             return
         if self._skip_depth:
             return
+        if tag == "code" and self._code is not None:
+            text = _clean("".join(self._code))
+            if text:
+                self.page.code_spans.append(CodeSpan(self._section, text))
+            self._code = None
         if tag == "title":
             self._in_title = False
         elif tag in _HEADINGS and self._heading == tag:
@@ -161,7 +178,11 @@ class _Reducer(HTMLParser):
                 self._row.append(_clean("".join(self._cell)))
                 self._cell = None
             elif tag == "tr" and self._row is not None:
-                if self._row_is_header and not self._table.header:
+                # A header row is one made entirely of <th>. A row with one <th>
+                # followed by <td> is a vertical key/value row ("MD5 | <hash>"),
+                # which CISA uses for malware property tables; keep it as data.
+                all_th = self._row_cells > 0 and self._row_th == self._row_cells
+                if all_th and not self._table.header and not self._table.rows:
                     self._table.header = self._row
                 elif any(self._row):
                     self._table.rows.append(self._row)
@@ -178,6 +199,8 @@ class _Reducer(HTMLParser):
             return
         if self._in_title and not self.page.title:
             self.page.title = _clean(data.split("|")[0])
+        if self._code is not None:
+            self._code.append(data)
         if self._heading is not None or self._in_caption:
             self._buf.append(data)
         elif self._table is not None:

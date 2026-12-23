@@ -31,7 +31,7 @@ def test_fixture_extracts_deterministically(case: Path):
     b2, _ = extract(html, _url(case))
     assert dumps(b1) == dumps(b2)
     assert r.meta.alert_code == case.name
-    assert r.observables, "fixture yielded no observables"
+    assert r.observables or r.cves, "fixture yielded neither observables nor CVEs"
 
 
 @pytest.mark.parametrize("case", CASES, ids=[c.name for c in CASES])

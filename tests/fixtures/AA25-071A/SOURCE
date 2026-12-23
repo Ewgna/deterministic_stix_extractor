@@ -1,0 +1,7 @@
+fetched 2026-12-23T18:41:20Z via Playwright Chromium
+https://www.cisa.gov/news-events/cybersecurity-advisories/aa25-071a
+https://www.cisa.gov/sites/default/files/2025-03/AA25-071A.stix_.xml
+https://www.cisa.gov/sites/default/files/2025-03/AA25-071A-StopRansomware-Medusa-Ransomware.stix_.json
+https://www.cisa.gov/sites/default/files/2026-08/AA25-071A-stix.xml
+https://www.cisa.gov/sites/default/files/2026-08/AA25-071A-stix.json
+NOTE: this is the Aug 18, 2026 revision. The page links the March 12, 2025 sidecars first and the Aug 18, 2026 sidecars second; sidecar.json/sidecar.xml are the Aug 2026 ones (the fetcher at the time overwrote; later fetches keep earlier ones as sidecar.prev1.*).

@@ -1,0 +1,1 @@
+"""Vendored static data."""

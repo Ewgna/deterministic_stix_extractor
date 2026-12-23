@@ -15,7 +15,8 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
-from .refang import refang
+from .data.tlds import AMBIGUOUS_TLDS, TLDS
+from .refang import is_defanged, refang
 
 # --- hash shapes -----------------------------------------------------------
 
@@ -44,19 +45,11 @@ _LABEL_TO_ALGO = {
 # --- network shapes --------------------------------------------------------
 
 _CVE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.I)
-_LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
-_TLD = re.compile(r"^[a-z]{2,63}$")
+# DNS labels: letters, digits, hyphen; a leading underscore is allowed for
+# service-record style names (``_msdcs.example.com``), which CISA does publish.
+_LABEL = re.compile(r"^_?(?!-)[a-z0-9-]{1,63}(?<!-)$")
 _EMAIL = re.compile(r"^([^@\s]+)@([^@\s]+)$")
 _URL = re.compile(r"^(https?|ftp)://([^/?#\s]+)(?:[/?#]\S*)?$", re.I)
-
-#: Tokens that look like domains but are file names in practice.
-_FILE_EXTENSIONS = frozenset(
-    {
-        "bat", "bin", "cmd", "dll", "doc", "docx", "exe", "hta", "iso", "jar",
-        "js", "lnk", "log", "msi", "pdf", "ps1", "py", "rar", "scr", "sh",
-        "sys", "tmp", "txt", "vbs", "xls", "xlsx", "zip", "7z",
-    }
-)
 
 
 @dataclass(frozen=True)
@@ -87,19 +80,31 @@ def normalize_label(label: Optional[str]) -> Optional[str]:
     return _LABEL_TO_ALGO.get(label.strip().lower().replace(" ", ""))
 
 
-def is_domain(token: str) -> bool:
-    """Strict hostname test: dotted labels, alphabetic TLD, not a file name."""
+def is_domain(token: str, defanged: bool = False) -> bool:
+    """Hostname test against the IANA root zone.
+
+    Lowercase input expected. The TLD must exist in the vendored IANA list
+    (:mod:`dstix.data.tlds`), which is what separates ``evil.top`` from
+    ``error.jsp`` without an ever-growing extension blocklist. TLDs that double
+    as common file extensions (``.py``, ``.zip``, ``.sh`` …) are accepted only
+    when the token was defanged or has three or more labels, since a bare
+    ``bbscan.py`` in an IOC table is a script name far more often than a
+    Paraguayan host.
+    """
     token = token.rstrip(".")
     if "." not in token or len(token) > 253:
         return False
     labels = token.split(".")
     if not all(_LABEL.match(label) for label in labels):
         return False
-    if not _TLD.match(labels[-1]):
+    tld = labels[-1]
+    if tld in AMBIGUOUS_TLDS and not defanged and len(labels) < 3:
         return False
-    if labels[-1] in _FILE_EXTENSIONS:
-        return False
-    return True
+    if tld in TLDS:
+        return True
+    # A defanged token with hostname structure is an indicator by authorial
+    # intent even when the TLD is bogus or typo'd (``trust[.]feeee``).
+    return defanged and tld.isalpha() and len(tld) >= 2
 
 
 def _ip_kind(token: str) -> Optional[tuple[str, str]]:
@@ -120,7 +125,9 @@ def classify(token: str, label: Optional[str] = None) -> Classification:
     ``label`` is the publication's own type label for the value, if any; it is
     consulted only to disambiguate SHA3 from SHA-2 and to detect conflicts.
     """
-    raw = refang(token.strip()).strip().strip(",;")
+    stripped = token.strip()
+    defanged = is_defanged(stripped)
+    raw = refang(stripped).strip().strip(",;")
     labeled = normalize_label(label)
 
     # 1. CVE
@@ -150,7 +157,7 @@ def classify(token: str, label: Optional[str] = None) -> Classification:
 
     # 6. Email
     m = _EMAIL.match(raw)
-    if m and is_domain(m.group(2).lower()):
+    if m and is_domain(m.group(2).lower(), defanged):
         return Classification("email", f"{m.group(1)}@{m.group(2).lower()}")
 
     # 7. URL
@@ -158,12 +165,12 @@ def classify(token: str, label: Optional[str] = None) -> Classification:
     if m:
         scheme, host = m.group(1).lower(), m.group(2)
         hostname = host.rsplit("@", 1)[-1].split(":", 1)[0].strip("[]").lower()
-        if is_domain(hostname) or _ip_kind(hostname):
+        if is_domain(hostname, defanged) or _ip_kind(hostname):
             rest = raw[m.end(2):]
             return Classification("url", f"{scheme}://{host.lower()}{rest}")
 
     # 8. Domain
-    if is_domain(raw.lower()):
+    if is_domain(raw.lower(), defanged):
         return Classification("domain", raw.lower().rstrip("."))
 
     # 9. Unclassified

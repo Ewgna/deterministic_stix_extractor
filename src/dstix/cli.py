@@ -104,9 +104,19 @@ def write_fixture(
     out.mkdir(parents=True, exist_ok=True)
     (out / "page.html").write_text(html, encoding="utf-8")
     fetched = [url]
-    for name, src, data in sidecars:
+    # A revised advisory links the original sidecars and the revised ones. The
+    # page is the revised text, so the LAST sidecar of each kind is the matching
+    # ground truth and keeps the plain name; earlier ones are kept as
+    # ``sidecar.prev1.json`` etc. for reference.
+    last_of_kind = {name: i for i, (name, _, _) in enumerate(sidecars)}
+    prev_seen: dict[str, int] = {}
+    for i, (name, src, data) in enumerate(sidecars):
+        if last_of_kind[name] != i:
+            prev_seen[name] = prev_seen.get(name, 0) + 1
+            stem, ext = name.rsplit(".", 1)
+            name = f"{stem}.prev{prev_seen[name]}.{ext}"
         (out / name).write_bytes(data)
-        fetched.append(src)
+        fetched.append(f"{src}  -> {name}")
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     lines = [f"fetched {stamp}" + (f" {note}" if note else ""), *fetched]
     (out / "SOURCE").write_text("\n".join(lines) + "\n", encoding="utf-8")

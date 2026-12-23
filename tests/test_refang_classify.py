@@ -52,6 +52,16 @@ def test_refang_preserves_case_except_rewritten_scheme():
         ("blast-hubs[.]com.", None, "domain", "blast-hubs.com", None, None),
         ("iphlpapi.dll", None, "text", "iphlpapi.dll", None, None),
         ("LummaC2.exe", None, "text", "LummaC2.exe", None, None),
+        ("b374.php", None, "text", "b374.php", None, None),
+        ("netscan.lic", None, "text", "netscan.lic", None, None),
+        ("error.jsp", None, "text", "error.jsp", None, None),
+        ("bbscan.py", None, "text", "bbscan.py", None, None),
+        ("bbscan[.]py", None, "domain", "bbscan.py", None, None),
+        ("files.bbscan.py", None, "domain", "files.bbscan.py", None, None),
+        ("_msdcs.cktime.ooguy.com", None, "domain", "_msdcs.cktime.ooguy.com", None, None),
+        ("evil.xn--p1ai", None, "domain", "evil.xn--p1ai", None, None),
+        ("trust[.]feeee", None, "domain", "trust.feeee", None, None),
+        ("trust.feeee", None, "text", "trust.feeee", None, None),
         ("T1566.001", None, "text", "T1566.001", None, None),
         ("-bad.example", None, "text", "-bad.example", None, None),
         ("notahash", None, "text", "notahash", None, None),
@@ -82,3 +92,5 @@ def test_is_domain_edges():
     assert not is_domain("a..b")
     assert not is_domain("example.123")
     assert not is_domain("x" * 64 + ".com")
+    assert not is_domain("example.notatld")
+    assert not is_domain("archive.zip") and is_domain("archive.zip", defanged=True)

@@ -1,0 +1,16 @@
+{
+  "min_recall": 0.553,
+  "max_extras": 0,
+  "observed_2026-12-23": {
+    "ours": 29,
+    "theirs": 33,
+    "shared_pairs": 29,
+    "misses": 23,
+    "misses_file_name_not_emitted": 8,
+    "misses_absent_from_page": 15,
+    "misses_present_in_page": 0,
+    "extras": 0,
+    "recall": 0.558,
+    "precision": 1.0
+  }
+}

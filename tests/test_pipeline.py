@@ -76,12 +76,17 @@ def test_parse_candidates(synthetic_html, synthetic_url):
         ("ipv6", "2001:db8::1", None),
         ("email", "admin@evil-example.com", None),
         ("url", "http://198.51.100.9/x", None),
+        # Outside the IOC section: single-token <code>, vertical property table, bare hash cell.
+        ("domain", "smm2021.net", None),
+        ("hash", "a" * 32, "MD5"),
+        ("hash", "b" * 64, "SHA-256"),
+        ("hash", "c" * 32, "MD5"),
     }
-    # Technical Details observables are deliberately not extracted.
+    # Prose observables outside <code> and multi-token code spans are not extracted.
     assert not any(c.value.startswith("https://c2.evil-example.com") for c in r.observables)
-    assert not any(c.value == "203.0.113.7" for c in r.observables)
+    assert not any(c.value in ("203.0.113.7", "111.111.111.111") for c in r.observables)
     # Annotation and label conflict survive into the candidate.
-    md5 = next(c for c in r.observables if c.algorithm == "MD5")
+    md5 = next(c for c in r.observables if c.value == "4afdc05708b8b39c82e60abe3ace55db")
     assert md5.note == "Loader.exe from November 2023"
     assert md5.provenance.describe() == "section 'Indicators of Compromise', Table 6. Executable Hashes, row 1"
     sha1 = next(c for c in r.observables if c.algorithm == "SHA-1")
@@ -103,7 +108,7 @@ def test_bundle_shape_and_determinism(synthetic_html, synthetic_url):
     b2, _ = extract(synthetic_html, synthetic_url)
     assert dumps(b1) == dumps(b2)
     types = sorted(o["type"] for o in b1["objects"])
-    assert types.count("indicator") == 11
+    assert types.count("indicator") == 15
     assert types.count("vulnerability") == 2
     assert types.count("report") == 1
     ids = [o["id"] for o in b1["objects"]]
@@ -182,6 +187,11 @@ def test_comparison_set_normalizes_hash_paths_and_case():
     assert comparison_set(ours) <= comparison_set(cisa)
     assert comparison_set("[domain-name:value = 'Example.COM']") == {("domain-name:value", "example.com")}
     assert comparison_set("[url:value = 'https://x.example/CaseSensitive']") == {("url:value", "https://x.example/CaseSensitive")}
+    # CISA quirk: bare hostnames and IPs under url:value compare as what they are.
+    assert comparison_set("[url:value = 'S3crts.softether.net']") == {("domain-name:value", "s3crts.softether.net")}
+    assert comparison_set("[url:value = '81.17.24.130']") == {("ipv4-addr:value", "81.17.24.130")}
+    assert comparison_set("[url:value = 'https://3proxy.ru']") == {("domain-name:value", "3proxy.ru")}
+    assert comparison_set("[url:value = 'https://3proxy.ru/x']") == {("url:value", "https://3proxy.ru/x")}
 
 
 def test_diff_bundles(synthetic_html, synthetic_url):
@@ -197,7 +207,7 @@ def test_diff_bundles(synthetic_html, synthetic_url):
         ],
     }
     res = diff_bundles(ours, theirs)
-    assert res.theirs == 3 and res.ours == 11
+    assert res.theirs == 3 and res.ours == 15
     assert res.misses == {("domain-name:value", "missing.example")}
     assert ("file:hashes.MD5", "4afdc05708b8b39c82e60abe3ace55db") in res.shared
     assert res.recall == pytest.approx(2 / 3)
