@@ -25,6 +25,12 @@ SPEC_VERSION = "2.1"
 #:       live advisory pages whose content changes, so a hash would be wrong by design.
 VALIDATOR_DISABLED_CHECKS = ("103", "302")
 VALIDATOR_DISABLED = ",".join(VALIDATOR_DISABLED_CHECKS)
+#: With ``--attack`` the bundle carries MITRE's own objects verbatim, whose
+#: ``x_mitre_*`` properties and ``x-mitre-tactic`` type predate the STIX 2.1
+#: extension mechanism; check 401 flags them. Stripping them would publish a
+#: conflicting version of ATT&CK's object under the same ``modified``, so the
+#: check is disabled instead when ATT&CK objects are present.
+VALIDATOR_DISABLED_WITH_ATTACK = ",".join((*VALIDATOR_DISABLED_CHECKS, "401"))
 
 #: How indicator/vulnerability IDs are scoped (SPEC §4.2).
 #:   "advisory": uuid5 over "<alert code>|<key>". Same value in two advisories

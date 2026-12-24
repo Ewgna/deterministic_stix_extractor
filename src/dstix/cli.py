@@ -12,9 +12,10 @@ from pathlib import Path
 
 from . import __version__, extract
 from .diff import diff_bundles, load_bundle
-from .emit import ID_SCOPES, VALIDATOR_DISABLED, dumps
+from .emit import ID_SCOPES, VALIDATOR_DISABLED, VALIDATOR_DISABLED_WITH_ATTACK, dumps
 from .fetch import FetchError, alert_code_from_url, discover_sidecars, fetch_bytes, load_html
 from .ids import DEFAULT_NAMESPACE, namespace_from
+from .attack import DEFAULT_CACHE_DIR
 from .kev import KEV_URL, load_kev
 from .parse import ParseError
 
@@ -40,7 +41,10 @@ def cmd_extract(args: argparse.Namespace) -> int:
             _err(f"could not load KEV catalog: {exc}")
             return EXIT_FETCH
     try:
-        bundle, result = extract(html, url, namespace, tlp_clear=(args.tlp == "clear"), id_scope=args.id_scope, kev=kev)
+        attack_cache = Path(args.attack or DEFAULT_CACHE_DIR) if args.attack is not None else None
+        bundle, result = extract(
+            html, url, namespace, tlp_clear=(args.tlp == "clear"), id_scope=args.id_scope, kev=kev, attack_cache=attack_cache
+        )
     except ParseError as exc:
         _err(str(exc))
         return EXIT_EMPTY
@@ -74,7 +78,8 @@ def cmd_validate(args: argparse.Namespace) -> int:
     if not exe:
         _err("stix2_validator not found; pip install stix2-validator")
         return EXIT_USAGE
-    cmd = [exe, "--strict", "--disable", VALIDATOR_DISABLED, *args.bundles]
+    disabled = VALIDATOR_DISABLED_WITH_ATTACK if args.attack else VALIDATOR_DISABLED
+    cmd = [exe, "--strict", "--disable", disabled, *args.bundles]
     proc = subprocess.run(cmd, check=False)
     return EXIT_OK if proc.returncode == 0 else EXIT_VALIDATION
 
@@ -172,6 +177,11 @@ def build_parser() -> argparse.ArgumentParser:
     e.add_argument("--namespace", help="UUID or URN for SDO id derivation (default: project namespace)")
     e.add_argument("--tlp", choices=["clear"], help="attach the TLP 2.0 marking")
     e.add_argument(
+        "--attack", nargs="?", const="", metavar="CACHE_DIR",
+        help=f"emit canonical ATT&CK objects from a cached release (default cache: {DEFAULT_CACHE_DIR}; "
+             "populate with scripts/update_attack.py). The advisory's declared ATT&CK version is used when cached.",
+    )
+    e.add_argument(
         "--kev", nargs="?", const="", metavar="PATH_OR_URL",
         help="annotate vulnerabilities from the CISA KEV catalog (default: fetch the live feed; or give a saved JSON path)",
     )
@@ -192,6 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     v = sub.add_parser("validate", help=f"stix2_validator --strict --disable {VALIDATOR_DISABLED}")
     v.add_argument("bundles", nargs="+")
+    v.add_argument("--attack", action="store_true", help=f"bundle holds verbatim ATT&CK objects: also disable check 401 ({VALIDATOR_DISABLED_WITH_ATTACK})")
     v.set_defaults(func=cmd_validate)
 
     f = sub.add_parser("fetch-fixture", help="save page + sidecars under tests/fixtures/<CODE>/; run from a normal network")

@@ -39,6 +39,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Iterable, Optional
 
+from ..attack import declared_version
 from ..classify import Classification, classify, is_domain, normalize_label
 from ..fetch import alert_code_from_url, discover_sidecars
 from ..model import AdvisoryMeta, Candidate, FileGroup, Provenance
@@ -90,6 +91,7 @@ class ParseResult:
     files: list[FileGroup] = field(default_factory=list)
     cves: list[str] = field(default_factory=list)
     attack: dict[str, str] = field(default_factory=dict)   # ATT&CK external id -> title (or "")
+    attack_version: Optional[str] = None                   # "17" / "17.1" when the advisory states it
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -492,6 +494,7 @@ def parse_advisory(html: str, url: str) -> ParseResult:
 
     result.cves = sorted({m.group(0).upper() for m in _CVE.finditer(page.text())})
     result.attack = _attack(page)
+    result.attack_version = declared_version(html, page.text())
     if not result.observables and not result.files and not result.cves:
         result.warnings.append("no observables or CVEs found; is this a CISA advisory page?")
     return result

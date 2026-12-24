@@ -34,8 +34,10 @@ dstix extract https://www.cisa.gov/news-events/cybersecurity-advisories/aa25-141
 # From a page saved in a browser
 dstix extract tests/fixtures/AA25-141B/page.html --out aa25-141b.json
 
-# With KEV annotation and TIP-style global ids
-dstix extract tests/fixtures/AA25-141B/page.html --kev --id-scope global --out aa25-141b.json
+# With KEV annotation, canonical ATT&CK objects, and TIP-style global ids
+python scripts/update_attack.py 17.1 latest     # once; caches ~3.5 MB indexes under ~/.cache/dstix/attack
+dstix extract tests/fixtures/AA25-141B/page.html --kev --attack --id-scope global --out aa25-141b.json
+dstix validate aa25-141b.json --attack
 
 # Conformance gate
 dstix validate aa25-141b.json
@@ -78,7 +80,8 @@ has the breakdown; SPEC §10 has the phase plan.
 
 Emitted per advisory: indicators (single values and compound file patterns),
 vulnerabilities (optionally annotated from the CISA KEV catalog with `--kev`),
-attack-patterns for every ATT&CK id in the tactic tables, one `malware` or
+attack-patterns for every ATT&CK id in the tactic tables (with `--attack`, the
+canonical ATT&CK objects from the release the advisory declares), one `malware` or
 `threat-actor` subject when the title names one, and advisory-level
 relationships (`indicates`, `uses`, `exploits`/`targets`) that say so in their
 description. One `report` ties it together.

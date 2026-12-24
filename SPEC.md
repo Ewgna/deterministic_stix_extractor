@@ -327,12 +327,32 @@ String constants in patterns escape `\` as `\\` and `'` as `\'`.
   validator treats any `CVE-…` external_id as a CVE reference and requires
   `source_name: cve`) and "In CISA KEV since <dateAdded>; remediation due
   <dueDate>; known ransomware campaign use." to the description.
-- `attack-pattern`: one per distinct ATT&CK ID in tables with an `ID` column,
-  `name` = the row's technique title when the table has one, else the ID;
-  `external_references: [{"source_name": "mitre-attack", "external_id": "T…", "url": "https://attack.mitre.org/techniques/T1566/001/"}]`
-  (tactics use `/tactics/TA0010/`). Always keyed globally on the external ID
-  regardless of `--id-scope`: the object describes the technique, not a sighting.
-  No attempt to reuse ATT&CK's own STIX IDs (needs the ATT&CK dataset; Phase 3).
+- `attack-pattern`: one per distinct ATT&CK ID in tables with an `ID` column.
+  Without `--attack`: a stub with `name` = the row's technique title (else the
+  ID) and `external_references: [{"source_name": "mitre-attack", "external_id": "T…", "url": "https://attack.mitre.org/techniques/T1566/001/"}]`
+  (tactics use `/tactics/TA0010/`), keyed globally on the external ID regardless
+  of `--id-scope`. With `--attack [CACHE_DIR]`: the **canonical ATT&CK object,
+  verbatim** (same `id`, `created`, `modified` and `x_mitre_*` content as the
+  dataset) so a TIP that already holds ATT&CK merges rather than duplicates;
+  tactic IDs become `x-mitre-tactic` objects and get no `uses` edge; MITRE's
+  identity and statement marking ride along; revoked IDs follow `revoked-by` to
+  their replacement and deprecated IDs are reported, both as warnings.
+  - Dataset: `github.com/mitre-attack/attack-stix-data` (STIX 2.1; a release is
+    ~45 MB / 22,000+ objects). `scripts/update_attack.py 17.1 latest` downloads
+    releases and writes slim indexes (`enterprise-attack-<ver>.index.json`,
+    ~3.5 MB: techniques, tactics, support objects, revoked-by map) to
+    `~/.cache/dstix/attack/`. Nothing is fetched implicitly.
+  - Version pinning: advisories state the framework version they mapped against
+    ("…Matrix for Enterprise framework, version 17", or `/versions/v17/` in
+    their ATT&CK links). The matching cached release is used (`17` → newest
+    cached `17.x`), else the newest cached release with a warning. Technique IDs
+    are revoked and merged between releases (132 of 823 in v17.1 are revoked),
+    so resolving against the declared version yields the object the advisory meant.
+  - Validation: ATT&CK's `x_mitre_*` properties and `x-mitre-tactic` type predate
+    the 2.1 extension mechanism and trip validator check 401. Stripping them
+    would publish a conflicting version of MITRE's object under the same
+    `modified`, so with ATT&CK objects present the gate is
+    `--strict --disable 103,302,401` (`dstix validate --attack`).
 - **Subject** (`malware` or `threat-actor`): at most one per advisory, derived
   from the title by fixed patterns in `dstix/subject.py`:
   `#StopRansomware: <Name> Ransomware` → malware, `malware_types: ["ransomware"]`;
@@ -413,9 +433,10 @@ page, discovers sidecars, and writes the directory. Run it from a normal network
 
 ```
 dstix extract  <url-or-html-path> [--out bundle.json] [--namespace URN]
-               [--id-scope advisory|global] [--tlp clear] [--kev] [--extensions]
+               [--id-scope advisory|global] [--tlp clear] [--kev [PATH_OR_URL]]
+               [--attack [CACHE_DIR]] [--extensions]
 dstix diff     <ours.json> <ground-truth.json> [--json]
-dstix validate <bundle.json>            # wraps stix2_validator --strict --disable 103,302
+dstix validate <bundle.json> [--attack] # stix2_validator --strict --disable 103,302 (+401 with --attack)
 dstix fetch-fixture <url> [--out DIR]   # same as scripts/fetch_fixture.py
 ```
 
@@ -442,9 +463,11 @@ Exit codes: 0 ok, 1 usage, 2 validation failed, 3 fetch failed, 4 parse produced
 - **Phase 2 (v0.2, done):** file groups with compound patterns, attack-pattern,
   title-derived subject, advisory-level relationships, `--tlp`, `--kev`,
   `--id-scope`.
-- **Phase 3:** STIX 1.x sidecars via `stix2-elevator`; ATT&CK canonical IDs via
-  the ATT&CK dataset; ICS advisories and pre-2023 templates as new fixture
-  rounds; caption-scoped attribution for multi-family advisories.
+- **Phase 2b (done):** `--attack`: canonical ATT&CK objects from a cached,
+  version-pinned release.
+- **Phase 3:** STIX 1.x sidecars via `stix2-elevator`; ICS advisories and
+  pre-2023 templates as new fixture rounds; caption-scoped attribution for
+  multi-family advisories.
 
 ## 11. Open questions
 
