@@ -88,9 +88,62 @@ def test_resolve_follows_revocation_and_flags_deprecation(cache: Path):
     obj, note = idx.resolve("T1998")
     assert obj["name"] == "Dusty Thing" and "deprecated" in note
     assert idx.resolve("T1566.001")[1] is None
-    assert idx.resolve("T4242") == (None, "T4242 not in ATT&CK v17.1")
+    assert idx.resolve("T4242") == (None, "T4242 not in Enterprise ATT&CK v17.1")
     fb = AttackIndex.load(cache, "20")
-    assert not fb.exact_match and fb.notes == ["advisory declares ATT&CK v20; using cached v17.1"]
+    assert not fb.exact_match
+    fb.resolve("T1566")
+    assert fb.notes == ["advisory declares ATT&CK v20; using cached Enterprise ATT&CK v17.1"]
+
+
+def _ics_release(version="17.1"):
+    rel = mini_release(version)
+    rel["objects"][0] = dict(rel["objects"][0], name="ICS ATT&CK", id="x-mitre-collection--2")
+    rel["objects"] = [o for o in rel["objects"] if o["type"] in ("x-mitre-collection", "identity", "marking-definition")]
+    ap = _ap("T0886", "Remote Services", "aa0d8e4b-6c45-4e3d-9c37-5f4b1d3e2a10")
+    ap["external_references"][0]["url"] = "https://attack.mitre.org/techniques/T0886"
+    rel["objects"].append(ap)
+    rel["objects"].append({
+        "type": "x-mitre-tactic", "spec_version": "2.1", "id": "x-mitre-tactic--77542f83-70d5-40c2-8ec7-9b64ef0a5b7f",
+        "created": "2020-01-01T00:00:00.000Z", "modified": "2020-01-01T00:00:00.000Z", "name": "Lateral Movement", "x_mitre_shortname": "lateral-movement",
+        "created_by_ref": MITRE_ID, "object_marking_refs": [MARK_ID], "x_mitre_attack_spec_version": "3.2.0",
+        "external_references": [{"source_name": "mitre-attack", "external_id": "TA0109", "url": "https://attack.mitre.org/tactics/TA0109"}]})
+    return rel
+
+
+def test_ics_id_block():
+    from dstix.attack import is_ics_id
+    assert all(is_ics_id(i) for i in ("T0886", "T0800", "T0895", "T0800.001", "TA0100", "TA0109", "TA0111"))
+    assert not any(is_ics_id(i) for i in ("T1566.001", "TA0010", "T1406", "TA0027", "TA0040", "TA0099", "TA0112", "T0900"))
+
+
+def _mobile_release(version="17.1"):
+    rel = mini_release(version)
+    rel["objects"][0] = dict(rel["objects"][0], name="Mobile ATT&CK", id="x-mitre-collection--3")
+    rel["objects"] = [o for o in rel["objects"] if o["type"] in ("x-mitre-collection", "identity", "marking-definition")]
+    rel["objects"].append(_ap("T1406", "Obfuscated Files or Information", "bb0d8e4b-6c45-4e3d-9c37-5f4b1d3e2a11"))
+    return rel
+
+
+def test_mobile_resolved_by_lookup_after_enterprise(cache: Path):
+    idx = AttackIndex.load(cache, "17")
+    assert idx.resolve("T1406") == (None, "T1406 not in Enterprise ATT&CK v17.1")
+    index_path(cache, "17.1", "mobile").write_text(json.dumps(build_index(_mobile_release())), encoding="utf-8")
+    idx = AttackIndex.load(cache, "17")
+    assert idx.resolve("T1406")[0]["name"] == "Obfuscated Files or Information"
+    assert idx.resolve("T1566")[0]["name"] == "Phishing", "Enterprise wins for ids it knows"
+
+
+def test_ics_ids_resolve_in_ics_index_or_warn(cache: Path):
+    idx = AttackIndex.load(cache, "17")
+    obj, note = idx.resolve("T0886")
+    assert obj is None and "ICS ATT&CK id" in note and "no ICS release is cached" in note
+    index_path(cache, "17.1", "ics").write_text(json.dumps(build_index(_ics_release())), encoding="utf-8")
+    idx = AttackIndex.load(cache, "17")
+    obj, note = idx.resolve("T0886")
+    assert obj["id"] == "attack-pattern--aa0d8e4b-6c45-4e3d-9c37-5f4b1d3e2a10" and note is None
+    assert idx.resolve("TA0109")[0]["type"] == "x-mitre-tactic"
+    assert idx.resolve("T1566")[0]["name"] == "Phishing", "enterprise still resolves alongside"
+    assert len(list(idx.support_objects())) == 2, "shared MITRE identity/marking deduplicated across domains"
 
 
 def test_attack_bundle_uses_canonical_objects(cache: Path, synthetic_html, synthetic_url):

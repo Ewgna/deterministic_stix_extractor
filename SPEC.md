@@ -342,6 +342,13 @@ String constants in patterns escape `\` as `\\` and `'` as `\'`.
     releases and writes slim indexes (`enterprise-attack-<ver>.index.json`,
     ~3.5 MB: techniques, tactics, support objects, revoked-by map) to
     `~/.cache/dstix/attack/`. Nothing is fetched implicitly.
+  - Domains: `--domain enterprise|ics|mobile|all` on the update script caches
+    the other collections. ICS ids are a disjoint block (`T0800`-`T0899`,
+    `TA0100`-`TA0111`) and route to the ICS index by range. Enterprise and
+    Mobile share one technique number sequence (Mobile is `T1398`-`T1670`
+    interleaved with Enterprise), so any non-ICS id is looked up in Enterprise
+    first and in Mobile only when Enterprise lacks it and a Mobile release is
+    cached. Verified against all 1,116 ids of the three v17.1 releases.
   - Version pinning: advisories state the framework version they mapped against
     ("…Matrix for Enterprise framework, version 17", or `/versions/v17/` in
     their ATT&CK links). The matching cached release is used (`17` → newest

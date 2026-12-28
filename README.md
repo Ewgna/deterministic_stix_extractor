@@ -36,6 +36,7 @@ dstix extract tests/fixtures/AA25-141B/page.html --out aa25-141b.json
 
 # With KEV annotation, canonical ATT&CK objects, and TIP-style global ids
 python scripts/update_attack.py 17.1 latest     # once; caches ~3.5 MB indexes under ~/.cache/dstix/attack
+python scripts/update_attack.py --domain ics 17.1 latest   # for OT advisories that cite T08xx / TA01xx
 dstix extract tests/fixtures/AA25-141B/page.html --kev --attack --id-scope global --out aa25-141b.json
 dstix validate aa25-141b.json --attack
 
